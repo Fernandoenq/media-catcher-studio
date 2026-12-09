@@ -1,0 +1,24 @@
+# Rust build artifacts
+/target/
+app/target/
+
+# Craft Anything local workspace files, session logs, and local path metadata
+agent-session.jsonl
+build-activity.log
+craft.json
+feed.json
+usage.json
+graft/
+inbox/
+pinned/
+capture/
+reference/
+investigation.cany/
+app/shots/
+
+# OS & Editor files
+.DS_Store
+Thumbs.db
+ehthumbs.db
+.idea/
+.vscode/

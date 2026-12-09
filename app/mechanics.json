@@ -1,0 +1,600 @@
+{
+  "version": 1,
+  "values": [
+    {
+      "name": "native entry point",
+      "group": "bootstrap",
+      "value": "0x144d48f50",
+      "source": "aTube Catcher.exe function 0x144d48f50"
+    },
+    {
+      "name": "asar bootstrap function",
+      "group": "bootstrap",
+      "value": "0x1403d9160",
+      "source": "aTube Catcher.exe function 0x1403d9160"
+    },
+    {
+      "name": "only load app from asar fuse check",
+      "group": "bootstrap",
+      "value": "0x140456350",
+      "source": "aTube Catcher.exe function 0x140456350"
+    },
+    {
+      "name": "browser window ready gate and allocation size",
+      "group": "bootstrap",
+      "value": 304,
+      "unit": "bytes",
+      "source": "aTube Catcher.exe function 0x140246550"
+    },
+    {
+      "name": "only load app from asar",
+      "group": "bootstrap",
+      "value": true,
+      "source": "aTube Catcher.exe fuse wire v1 offset 0xa109070"
+    },
+    {
+      "name": "utp context struct size",
+      "group": "utp_transport",
+      "value": 688,
+      "unit": "bytes",
+      "source": "utp-native node.napi.node function 0x180007600"
+    },
+    {
+      "name": "utp connection struct size",
+      "group": "utp_transport",
+      "value": 4216,
+      "unit": "bytes",
+      "source": "utp-native node.napi.node function 0x180007600"
+    },
+    {
+      "name": "utp default packet size",
+      "group": "utp_transport",
+      "value": 1435,
+      "unit": "bytes",
+      "source": "utp-native node.napi.node function 0x180011a50"
+    },
+    {
+      "name": "utp packet header size",
+      "group": "utp_transport",
+      "value": 20,
+      "unit": "bytes",
+      "source": "utp-native node.napi.node function 0x180010e60"
+    },
+    {
+      "name": "utp initial rto timeout",
+      "group": "utp_transport",
+      "value": 3000,
+      "unit": "ms",
+      "source": "utp-native node.napi.node function 0x180011a50"
+    },
+    {
+      "name": "utp delay base history window",
+      "group": "utp_transport",
+      "value": 13,
+      "unit": "min",
+      "source": "utp-native node.napi.node function 0x180011a50"
+    },
+    {
+      "name": "utp ledbat target delay",
+      "group": "utp_transport",
+      "value": 100000,
+      "unit": "us",
+      "source": "utp-native node.napi.node function 0x18000c9f0"
+    },
+    {
+      "name": "utp max cwnd increase per rtt",
+      "group": "utp_transport",
+      "value": 3000,
+      "unit": "bytes",
+      "source": "utp-native node.napi.node function 0x18000c9f0 (0x1800812d0)"
+    },
+    {
+      "name": "utp minimum congestion window",
+      "group": "utp_transport",
+      "value": 10,
+      "unit": "bytes",
+      "source": "utp-native node.napi.node function 0x18000c9f0 (0x1800812b0)"
+    },
+    {
+      "name": "utp slow start exit delay ratio",
+      "group": "utp_transport",
+      "value": 0.9,
+      "source": "utp-native node.napi.node function 0x18000c9f0 (0x180081290)"
+    },
+    {
+      "name": "utp clock drift penalty threshold",
+      "group": "utp_transport",
+      "value": -200000,
+      "unit": "us",
+      "source": "utp-native node.napi.node function 0x18000c9f0"
+    },
+    {
+      "name": "utp mtu floor",
+      "group": "utp_transport",
+      "value": 576,
+      "unit": "bytes",
+      "source": "utp-native node.napi.node function 0x18000e0f0"
+    },
+    {
+      "name": "utp mtu rediscovery interval",
+      "group": "utp_transport",
+      "value": 1800000,
+      "unit": "ms",
+      "source": "utp-native node.napi.node function 0x18000e0f0"
+    },
+    {
+      "name": "utp mtu binary search convergence span",
+      "group": "utp_transport",
+      "value": 16,
+      "unit": "bytes",
+      "source": "utp-native node.napi.node function 0x18000e200"
+    },
+    {
+      "name": "utp keepalive interval",
+      "group": "utp_transport",
+      "value": 29000,
+      "unit": "ms",
+      "source": "utp-native node.napi.node function 0x18000d250"
+    },
+    {
+      "name": "utp rto backoff multiplier",
+      "group": "utp_transport",
+      "value": 2,
+      "source": "utp-native node.napi.node function 0x18000d250"
+    },
+    {
+      "name": "utp outgoing packet ring max size",
+      "group": "utp_transport",
+      "value": 1024,
+      "unit": "packets",
+      "source": "utp-native node.napi.node function 0x180010e60"
+    },
+    {
+      "name": "websocket xor mask unrolled block size",
+      "group": "websocket_native",
+      "value": 64,
+      "unit": "bytes",
+      "source": "bufferutil.node function 0x180001050 and function 0x1800013d0"
+    },
+    {
+      "name": "websocket utf8 swar ascii stride",
+      "group": "websocket_native",
+      "value": 8,
+      "unit": "bytes",
+      "source": "utf-8-validate node.napi.node function 0x180001040"
+    },
+    {
+      "name": "whisper default max threads cap",
+      "group": "transcription_native",
+      "value": 4,
+      "source": "whisper-cli.exe function 0x140046210"
+    },
+    {
+      "name": "whisper default beam and best-of candidates",
+      "group": "transcription_native",
+      "value": 5,
+      "source": "whisper-cli.exe function 0x140046210"
+    },
+    {
+      "name": "whisper max text context tokens",
+      "group": "transcription_native",
+      "value": 16384,
+      "source": "whisper-cli.exe function 0x140046210"
+    },
+    {
+      "name": "whisper word timestamp probability threshold",
+      "group": "transcription_native",
+      "value": 0.01,
+      "source": "whisper-cli.exe function 0x140046210 (0x140220248)"
+    },
+    {
+      "name": "whisper decoder entropy fail threshold",
+      "group": "transcription_native",
+      "value": 2.4,
+      "source": "whisper-cli.exe function 0x140046210 (0x14022025c)"
+    },
+    {
+      "name": "whisper no speech probability threshold",
+      "group": "transcription_native",
+      "value": 0.6,
+      "source": "whisper-cli.exe function 0x140046210 (0x140220264)"
+    },
+    {
+      "name": "elevate helper minimum windows major version",
+      "group": "elevation_native",
+      "value": 6,
+      "source": "elevate.exe function 0x401570"
+    },
+    {
+      "name": "elevate shell execute mask flags",
+      "group": "elevation_native",
+      "value": 1088,
+      "source": "elevate.exe function 0x4013f0 (0x440)"
+    },
+    {
+      "name": "default window width",
+      "group": "window",
+      "value": 1160,
+      "unit": "px",
+      "source": "dist-electron/main.js createWindow"
+    },
+    {
+      "name": "default window height",
+      "group": "window",
+      "value": 700,
+      "unit": "px",
+      "source": "dist-electron/main.js createWindow"
+    },
+    {
+      "name": "minimum window width",
+      "group": "window",
+      "value": 800,
+      "unit": "px",
+      "source": "dist-electron/main.js createWindow"
+    },
+    {
+      "name": "minimum window height",
+      "group": "window",
+      "value": 500,
+      "unit": "px",
+      "source": "dist-electron/main.js createWindow"
+    },
+    {
+      "name": "confirm on close",
+      "group": "window",
+      "value": true,
+      "source": "dist-electron/ipc/settings.js DEFAULTS.ConfirmOnClose"
+    },
+    {
+      "name": "nav rail width",
+      "group": "layout",
+      "value": 94,
+      "unit": "px",
+      "source": "dist/assets/index-NZIC7WSR.js KS"
+    },
+    {
+      "name": "nav pill width",
+      "group": "layout",
+      "value": 60,
+      "unit": "px",
+      "source": "dist/assets/index-VivF5nj-.css .nav-pill"
+    },
+    {
+      "name": "nav pill height",
+      "group": "layout",
+      "value": 34,
+      "unit": "px",
+      "source": "dist/assets/index-VivF5nj-.css .nav-pill"
+    },
+    {
+      "name": "drawer width",
+      "group": "layout",
+      "value": 300,
+      "unit": "px",
+      "source": "dist/assets/index-NZIC7WSR.js GS"
+    },
+    {
+      "name": "status bar height",
+      "group": "layout",
+      "value": 24,
+      "unit": "px",
+      "source": "dist/assets/index-NZIC7WSR.js QS"
+    },
+    {
+      "name": "primary button height",
+      "group": "layout",
+      "value": 46,
+      "unit": "px",
+      "source": "dist/assets/index-VivF5nj-.css .btn-primary"
+    },
+    {
+      "name": "progress bar height",
+      "group": "layout",
+      "value": 4,
+      "unit": "px",
+      "source": "dist/assets/index-VivF5nj-.css .progress"
+    },
+    {
+      "name": "converter tools sidebar width",
+      "group": "layout",
+      "value": 180,
+      "unit": "px",
+      "source": "dist/assets/index-NZIC7WSR.js ty"
+    },
+    {
+      "name": "device capture controls width",
+      "group": "layout",
+      "value": 340,
+      "unit": "px",
+      "source": "dist/assets/index-NZIC7WSR.js fy"
+    },
+    {
+      "name": "dark theme default",
+      "group": "theme",
+      "value": true,
+      "source": "dist-electron/ipc/settings.js DEFAULTS.DarkTheme"
+    },
+    {
+      "name": "default color theme",
+      "group": "theme",
+      "value": "pink",
+      "source": "dist-electron/ipc/settings.js DEFAULTS.ColorTheme + index-NZIC7WSR.js HS[0]"
+    },
+    {
+      "name": "dark window background",
+      "group": "theme",
+      "value": "#141320",
+      "source": "dist/assets/index-VivF5nj-.css --window-bg"
+    },
+    {
+      "name": "dark page background",
+      "group": "theme",
+      "value": "#1c1b2a",
+      "source": "dist/assets/index-VivF5nj-.css --page-bg"
+    },
+    {
+      "name": "dark surface background",
+      "group": "theme",
+      "value": "#252336",
+      "source": "dist/assets/index-VivF5nj-.css --surface"
+    },
+    {
+      "name": "dark card background",
+      "group": "theme",
+      "value": "#2d2b3e",
+      "source": "dist/assets/index-VivF5nj-.css --card"
+    },
+    {
+      "name": "accent pink",
+      "group": "theme",
+      "value": "#e91e63",
+      "source": "dist/assets/index-VivF5nj-.css [data-theme-color=pink] --accent"
+    },
+    {
+      "name": "accent blue",
+      "group": "theme",
+      "value": "#1976d2",
+      "source": "dist/assets/index-VivF5nj-.css [data-theme-color=blue] --accent"
+    },
+    {
+      "name": "accent purple",
+      "group": "theme",
+      "value": "#7b1fa2",
+      "source": "dist/assets/index-VivF5nj-.css --accent"
+    },
+    {
+      "name": "accent bluegreen",
+      "group": "theme",
+      "value": "#009688",
+      "source": "dist/assets/index-VivF5nj-.css [data-theme-color=bluegreen] --accent"
+    },
+    {
+      "name": "accent orange",
+      "group": "theme",
+      "value": "#ff5722",
+      "source": "dist/assets/index-VivF5nj-.css [data-theme-color=orange] --accent"
+    },
+    {
+      "name": "module converter color",
+      "group": "theme",
+      "value": "#ff5722",
+      "source": "dist/assets/index-VivF5nj-.css --module-converter"
+    },
+    {
+      "name": "module recorder color",
+      "group": "theme",
+      "value": "#4caf50",
+      "source": "dist/assets/index-VivF5nj-.css --module-recorder"
+    },
+    {
+      "name": "module audio color",
+      "group": "theme",
+      "value": "#ff9800",
+      "source": "dist/assets/index-VivF5nj-.css --module-audio"
+    },
+    {
+      "name": "module device color",
+      "group": "theme",
+      "value": "#009688",
+      "source": "dist/assets/index-VivF5nj-.css --module-device"
+    },
+    {
+      "name": "simultaneous downloads",
+      "group": "downloader",
+      "value": 4,
+      "source": "dist-electron/ipc/settings.js DEFAULTS.SimultaneousDownloads"
+    },
+    {
+      "name": "community max concurrent downloads",
+      "group": "downloader",
+      "value": 2,
+      "source": "resources/licenseConfig.default.json tiers[0].limits.maxConcurrent"
+    },
+    {
+      "name": "community batch max items",
+      "group": "downloader",
+      "value": 10,
+      "source": "resources/licenseConfig.default.json tiers[0].limits.batchMax"
+    },
+    {
+      "name": "community max video height",
+      "group": "downloader",
+      "value": 1439,
+      "unit": "px",
+      "source": "dist-electron/ipc/downloader.js startYtdlp"
+    },
+    {
+      "name": "download stall timeout",
+      "group": "downloader",
+      "value": 120000,
+      "unit": "ms",
+      "source": "dist-electron/ipc/downloader.js STALL_MS"
+    },
+    {
+      "name": "auto retry delay",
+      "group": "downloader",
+      "value": 180,
+      "unit": "s",
+      "source": "dist-electron/ipc/settings.js DEFAULTS.AutoRetryDelaySeconds"
+    },
+    {
+      "name": "auto retry max attempts",
+      "group": "downloader",
+      "value": 5,
+      "source": "dist-electron/ipc/settings.js DEFAULTS.AutoRetryMaxAttempts"
+    },
+    {
+      "name": "network timeout",
+      "group": "downloader",
+      "value": 30,
+      "unit": "s",
+      "source": "dist-electron/ipc/settings.js DEFAULTS.TimeoutSeconds"
+    },
+    {
+      "name": "scheduler tick interval",
+      "group": "downloader",
+      "value": 15000,
+      "unit": "ms",
+      "source": "dist-electron/ipc/scheduler.js TICK_MS"
+    },
+    {
+      "name": "clipboard monitor poll interval",
+      "group": "downloader",
+      "value": 1800,
+      "unit": "ms",
+      "source": "dist/assets/index-NZIC7WSR.js Sth"
+    },
+    {
+      "name": "link history max entries",
+      "group": "downloader",
+      "value": 1000,
+      "source": "dist-electron/ipc/linkHistory.js addLinkHistoryRecord"
+    },
+    {
+      "name": "simultaneous conversions",
+      "group": "converter",
+      "value": 2,
+      "source": "dist-electron/ipc/settings.js DEFAULTS.SimultaneousConversions"
+    },
+    {
+      "name": "builtin conversion profiles",
+      "group": "converter",
+      "value": 23,
+      "source": "dist-electron/ipc/profiles.js BUILTINS"
+    },
+    {
+      "name": "video converter tool count",
+      "group": "converter",
+      "value": 11,
+      "source": "dist/assets/index-NZIC7WSR.js jr"
+    },
+    {
+      "name": "mp4 h264 1080p crf",
+      "group": "converter",
+      "value": 20,
+      "source": "dist-electron/ipc/profiles.js mp4-h264-1080p"
+    },
+    {
+      "name": "mp4 h264 720p crf",
+      "group": "converter",
+      "value": 22,
+      "source": "dist-electron/ipc/profiles.js mp4-h264-720p"
+    },
+    {
+      "name": "loudnorm target loudness",
+      "group": "converter",
+      "value": -14,
+      "unit": "LUFS",
+      "source": "dist-electron/ipc/converter.js argsForProfile"
+    },
+    {
+      "name": "unique output path max attempts",
+      "group": "converter",
+      "value": 999,
+      "source": "dist-electron/ipc/converter.js converter:uniquePath"
+    },
+    {
+      "name": "screen recorder default fps",
+      "group": "recorder",
+      "value": 30,
+      "unit": "fps",
+      "source": "dist-electron/ipc/recorder.js screenArgs"
+    },
+    {
+      "name": "screen recorder high quality crf",
+      "group": "recorder",
+      "value": 20,
+      "source": "dist-electron/ipc/recorder.js screenArgs"
+    },
+    {
+      "name": "screen recorder medium quality crf",
+      "group": "recorder",
+      "value": 23,
+      "source": "dist-electron/ipc/recorder.js screenArgs"
+    },
+    {
+      "name": "screen recorder low quality crf",
+      "group": "recorder",
+      "value": 28,
+      "source": "dist-electron/ipc/recorder.js screenArgs"
+    },
+    {
+      "name": "screen recorder default custom area width",
+      "group": "recorder",
+      "value": 1280,
+      "unit": "px",
+      "source": "dist/assets/index-NZIC7WSR.js ny.w"
+    },
+    {
+      "name": "screen recorder default custom area height",
+      "group": "recorder",
+      "value": 720,
+      "unit": "px",
+      "source": "dist/assets/index-NZIC7WSR.js ny.h"
+    },
+    {
+      "name": "stop recording global shortcut",
+      "group": "recorder",
+      "value": "Ctrl+Shift+F9",
+      "source": "dist-electron/ipc/recorder.js STOP_SHORTCUT"
+    },
+    {
+      "name": "pause recording global shortcut",
+      "group": "recorder",
+      "value": "Ctrl+Shift+F8",
+      "source": "dist/assets/index-NZIC7WSR.js ly"
+    },
+    {
+      "name": "audio capture default bitrate",
+      "group": "recorder",
+      "value": 192,
+      "unit": "kbps",
+      "source": "dist/assets/index-NZIC7WSR.js Sy"
+    },
+    {
+      "name": "device capture default resolution",
+      "group": "recorder",
+      "value": "1280x720",
+      "source": "dist/assets/index-NZIC7WSR.js fy"
+    },
+    {
+      "name": "record button diameter",
+      "group": "recorder",
+      "value": 96,
+      "unit": "px",
+      "source": "dist/assets/index-NZIC7WSR.js my"
+    },
+    {
+      "name": "neutral app display title",
+      "group": "branding",
+      "value": "Media Catcher Studio",
+      "estimated": true
+    },
+    {
+      "name": "external binary probe fallback",
+      "group": "dependencies",
+      "value": "PATH and bundled tools lookup",
+      "estimated": true
+    }
+  ]
+}
