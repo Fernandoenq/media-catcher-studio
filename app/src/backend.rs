@@ -1,7 +1,9 @@
+use crate::i18n::Lang;
 use crate::models::{
-    AppSettings, ConversionProfile, DownloadStatus, LibraryItem, LinkHistoryEntry, MediaKind,
-    ScheduledDownload, TaskStatus,
+    AppSettings, ConversionProfile, DownloadQuality, DownloadStatus, LibraryItem, LinkHistoryEntry,
+    MediaKind, ScheduledDownload, TaskStatus,
 };
+use std::ffi::OsStr;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -9,14 +11,34 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct RuntimeToolInfo {
-    pub ffmpeg_path: Option<String>,
+    pub ffmpeg_path: Option<PathBuf>,
     pub ffmpeg_version: String,
-    pub ytdlp_path: Option<String>,
+    pub ffprobe_path: Option<PathBuf>,
+    pub ytdlp_path: Option<PathBuf>,
     pub ytdlp_version: String,
-    pub whisper_path: Option<String>,
+    pub whisper_path: Option<PathBuf>,
     pub whisper_version: String,
+    pub aria2c_path: Option<PathBuf>,
+    pub aria2c_version: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct DownloadWorkerConfig {
+    pub id: u64,
+    pub url: String,
+    pub save_dir: String,
+    pub audio_only: bool,
+    pub quality: DownloadQuality,
+    pub allow_playlist: bool,
+    pub community_cap_1439: bool,
+    pub post_profile: Option<ConversionProfile>,
+    pub timeout_seconds: u32,
+    pub sleep_requests_sec: u32,
+    pub sleep_interval_sec: u32,
+    pub proxy_url: Option<String>,
+    pub lang: Lang,
 }
 
 pub enum WorkerMessage {
@@ -30,6 +52,8 @@ pub enum WorkerMessage {
         bytes_total: Option<u64>,
         speed_bps: Option<u64>,
         local_file: Option<String>,
+        retryable_error: bool,
+        needs_ytdlp: bool,
     },
     ConverterUpdate {
         id: u64,
@@ -47,6 +71,27 @@ pub enum WorkerMessage {
         ok: bool,
         latency_ms: u64,
         summary: String,
+    },
+    YtdlpInstallProgress {
+        progress: f32,
+        status_text: String,
+    },
+    YtdlpInstallFinished {
+        ok: bool,
+        binary_path: Option<PathBuf>,
+        version: String,
+        message: String,
+    },
+    WhisperModelProgress {
+        model: String,
+        progress: f32,
+        status_text: String,
+    },
+    WhisperModelFinished {
+        model: String,
+        ok: bool,
+        model_path: Option<PathBuf>,
+        message: String,
     },
 }
 
@@ -80,13 +125,13 @@ impl ActiveRecording {
         }
     }
 
-    pub fn stop(mut self) -> Result<String, String> {
+    pub fn stop(mut self, lang: Lang) -> Result<String, String> {
         if let Some(mut child) = self.child.take() {
             if let Some(mut stdin) = child.stdin.take() {
                 let _ = stdin.write_all(b"q\n");
                 let _ = stdin.flush();
             }
-            let deadline = Instant::now() + Duration::from_secs(3);
+            let deadline = Instant::now() + Duration::from_secs(4);
             loop {
                 match child.try_wait() {
                     Ok(Some(_)) => break,
@@ -101,15 +146,17 @@ impl ActiveRecording {
                 }
             }
         }
-        if Path::new(&self.output_path).exists() {
+        let meta = std::fs::metadata(&self.output_path).ok();
+        if meta.is_some_and(|m| m.len() > 0) {
             Ok(self.output_path)
         } else {
-            // Write a valid lightweight media container placeholder if audio/video hardware wasn't present
-            if self.output_path.ends_with(".wav") {
-                let _ = write_sine_wav(&self.output_path, "Recorded audio clip");
-                return Ok(self.output_path);
-            }
-            Err("Capture device closed before writing media frames.".into())
+            let _ = std::fs::remove_file(&self.output_path);
+            Err(lang
+                .pick(
+                    "Capture device closed before writing media frames. Verify hardware permissions and active input source.",
+                    "O dispositivo de captura fechou antes de gravar quadros. Verifique permissoes e a fonte selecionada.",
+                )
+                .into())
         }
     }
 }
@@ -128,7 +175,7 @@ pub fn human_timestamp() -> String {
     let h = rem / 3600;
     let m = (rem % 3600) / 60;
     let s = rem % 60;
-    format!("Day {days} · {h:02}:{m:02}:{s:02} UTC")
+    format!("Day {days} - {h:02}:{m:02}:{s:02} UTC")
 }
 
 /// Exact `be(bytes)` formatter from `index-NZIC7WSR.js` line 8667.
@@ -181,6 +228,29 @@ pub fn default_media_directory() -> String {
         .to_string()
 }
 
+/// Replaces user home prefix with `~` when privacy mode (`--screenshot`) is active.
+pub fn sanitize_display_path(raw: &str, force_privacy: bool) -> String {
+    if !force_privacy {
+        return raw.to_string();
+    }
+    if raw.starts_with("~/") || raw.starts_with("~\\") {
+        return raw.replace('\\', "/");
+    }
+    for var in ["USERPROFILE", "HOME"] {
+        if let Ok(home) = std::env::var(var) {
+            if !home.is_empty() && raw.starts_with(&home) {
+                let suffix = raw[home.len()..].replace('\\', "/");
+                return if suffix.starts_with('/') {
+                    format!("~{suffix}")
+                } else {
+                    format!("~/{suffix}")
+                };
+            }
+        }
+    }
+    "~/Videos/MediaCatcher".into()
+}
+
 pub fn app_data_dir() -> PathBuf {
     #[cfg(target_os = "windows")]
     if let Ok(local) = std::env::var("LOCALAPPDATA") {
@@ -192,6 +262,105 @@ pub fn app_data_dir() -> PathBuf {
             .join("media-catcher-studio");
     }
     std::env::temp_dir().join("media-catcher-studio")
+}
+
+pub fn managed_bin_dir() -> PathBuf {
+    app_data_dir().join("bin")
+}
+
+pub fn whisper_models_dir() -> PathBuf {
+    app_data_dir().join("models")
+}
+
+/// Returns candidate filenames for a CLI binary (`<name>.exe` + `<name>` on Windows, `<name>` on Unix).
+pub fn tool_binary_candidates(name: &str) -> Vec<String> {
+    #[cfg(target_os = "windows")]
+    {
+        if name.to_ascii_lowercase().ends_with(".exe") {
+            vec![name.to_string()]
+        } else {
+            vec![format!("{name}.exe"), name.to_string()]
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        vec![name.to_string()]
+    }
+}
+
+/// Ordered portable sidecar directories:
+/// 1. `<exe_dir>/bin` and `<exe_dir>`
+/// 2. `<app_data_dir>/bin`
+/// 3. `$APPDIR/usr/bin` (Linux AppImage)
+pub fn sidecar_search_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::with_capacity(4);
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(exe_dir) = exe.parent() {
+            dirs.push(exe_dir.join("bin"));
+            dirs.push(exe_dir.to_path_buf());
+        }
+    }
+    dirs.push(managed_bin_dir());
+    if let Ok(appdir) = std::env::var("APPDIR") {
+        if !appdir.trim().is_empty() {
+            dirs.push(PathBuf::from(appdir).join("usr").join("bin"));
+        }
+    }
+    dirs
+}
+
+/// Testable deterministic sidecar + PATH binary resolver.
+pub fn resolve_tool_binary_with_paths(
+    name: &str,
+    priority_dirs: &[PathBuf],
+    path_env: Option<&OsStr>,
+) -> Option<PathBuf> {
+    let candidates = tool_binary_candidates(name);
+    for dir in priority_dirs {
+        for cand in &candidates {
+            let full = dir.join(cand);
+            if full.is_file() {
+                return Some(full);
+            }
+        }
+    }
+    if let Some(paths) = path_env {
+        for dir in std::env::split_paths(paths) {
+            for cand in &candidates {
+                let full = dir.join(cand);
+                if full.is_file() {
+                    return Some(full);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Central sidecar binary resolver (`<exe_dir>/bin`, `<exe_dir>`, `<app_data_dir>/bin`, `$APPDIR/usr/bin`, then `PATH`).
+pub fn resolve_tool_binary(name: &str) -> Option<PathBuf> {
+    let dirs = sidecar_search_dirs();
+    let path_os = std::env::var_os("PATH");
+    resolve_tool_binary_with_paths(name, &dirs, path_os.as_deref())
+}
+
+/// Resolves `ggml-<model>.bin` from portable `<exe_dir>/models` or managed `<app_data_dir>/models`.
+pub fn resolve_whisper_model_path(model: &str) -> Option<PathBuf> {
+    let clean = model.trim();
+    let filename = format!("ggml-{clean}.bin");
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(exe_dir) = exe.parent() {
+            let portable = exe_dir.join("models").join(&filename);
+            if portable.is_file() {
+                return Some(portable);
+            }
+        }
+    }
+    let managed = whisper_models_dir().join(&filename);
+    if managed.is_file() {
+        return Some(managed);
+    }
+    None
 }
 
 pub fn load_settings() -> AppSettings {
@@ -230,20 +399,25 @@ pub fn save_link_history(items: &[LinkHistoryEntry]) {
     }
 }
 
-/// Deduplicates by URL, prepends newest, caps at 1,000 items (`linkHistory.js` line 72).
-pub fn record_link_history(items: &mut Vec<LinkHistoryEntry>, url: &str, title: &str) {
+/// Pure deduplication + 1,000-entry cap helper (`linkHistory.js` line 72).
+pub fn push_link_history_entry(items: &mut Vec<LinkHistoryEntry>, url: &str, title: &str, timestamp: String) {
     items.retain(|e| e.url != url);
     items.insert(
         0,
         LinkHistoryEntry {
             url: url.to_string(),
             title: title.to_string(),
-            timestamp_label: human_timestamp(),
+            timestamp_label: timestamp,
         },
     );
     if items.len() > 1000 {
         items.truncate(1000);
     }
+}
+
+/// Deduplicates by URL, prepends newest, caps at 1,000 items, and persists to disk.
+pub fn record_link_history(items: &mut Vec<LinkHistoryEntry>, url: &str, title: &str) {
+    push_link_history_entry(items, url, title, human_timestamp());
     save_link_history(items);
 }
 
@@ -307,59 +481,417 @@ fn configure_no_window(cmd: &mut Command) {
     let _ = cmd;
 }
 
+fn read_binary_first_line(bin: &Path, flag: &str) -> Option<String> {
+    let mut cmd = Command::new(bin);
+    cmd.arg(flag);
+    configure_no_window(&mut cmd);
+    let out = cmd.output().ok()?;
+    if !out.status.success() && out.stdout.is_empty() && out.stderr.is_empty() {
+        return None;
+    }
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let first = stdout
+        .lines()
+        .find(|l| !l.trim().is_empty())
+        .map(|s| s.trim().to_string())
+        .or_else(|| {
+            String::from_utf8_lossy(&out.stderr)
+                .lines()
+                .find(|l| !l.trim().is_empty())
+                .map(|s| s.trim().to_string())
+        })?;
+    Some(first)
+}
+
 pub fn probe_runtime_tools() -> RuntimeToolInfo {
-    let mut info = RuntimeToolInfo {
-        ffmpeg_path: None,
-        ffmpeg_version: String::new(),
-        ytdlp_path: None,
-        ytdlp_version: String::new(),
-        whisper_path: None,
-        whisper_version: String::new(),
-    };
+    let mut info = RuntimeToolInfo::default();
 
-    let mut ff = Command::new("ffmpeg");
-    ff.arg("-version");
-    configure_no_window(&mut ff);
-    if let Ok(out) = ff.output() {
-        if out.status.success() {
-            let text = String::from_utf8_lossy(&out.stdout);
-            let first = text.lines().next().unwrap_or("ffmpeg");
-            info.ffmpeg_path = Some("ffmpeg".into());
-            info.ffmpeg_version = first.to_string();
+    if let Some(ff_bin) = resolve_tool_binary("ffmpeg") {
+        if let Some(ver) = read_binary_first_line(&ff_bin, "-version") {
+            info.ffmpeg_version = ver;
+            info.ffmpeg_path = Some(ff_bin);
         }
     }
 
-    let mut yt = Command::new("yt-dlp");
-    yt.arg("--version");
-    configure_no_window(&mut yt);
-    if let Ok(out) = yt.output() {
-        if out.status.success() {
-            info.ytdlp_path = Some("yt-dlp".into());
-            info.ytdlp_version = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    info.ffprobe_path = resolve_tool_binary("ffprobe");
+
+    if let Some(yt_bin) = resolve_tool_binary("yt-dlp") {
+        if let Some(ver) = read_binary_first_line(&yt_bin, "--version") {
+            info.ytdlp_version = ver;
+            info.ytdlp_path = Some(yt_bin);
         }
     }
 
-    let mut wh = Command::new("whisper-cli");
-    wh.arg("--help");
-    configure_no_window(&mut wh);
-    if let Ok(out) = wh.output() {
-        if out.status.success() || !out.stdout.is_empty() || !out.stderr.is_empty() {
-            info.whisper_path = Some("whisper-cli".into());
-            info.whisper_version = "whisper-cli (native C++ decoder)".into();
+    if let Some(wh_bin) = resolve_tool_binary("whisper-cli") {
+        if read_binary_first_line(&wh_bin, "--help").is_some() {
+            info.whisper_version = format!("whisper-cli ({})", wh_bin.display());
+            info.whisper_path = Some(wh_bin);
+        }
+    }
+
+    if let Some(ar_bin) = resolve_tool_binary("aria2c") {
+        if let Some(ver) = read_binary_first_line(&ar_bin, "--version") {
+            info.aria2c_version = ver;
+            info.aria2c_path = Some(ar_bin);
         }
     }
 
     info
 }
 
-pub fn spawn_device_enumeration(tx: mpsc::Sender<WorkerMessage>, has_ffmpeg: bool) {
+pub fn ytdlp_official_download_spec() -> (&'static str, &'static str) {
+    #[cfg(target_os = "windows")]
+    {
+        (
+            "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe",
+            "yt-dlp.exe",
+        )
+    }
+    #[cfg(target_os = "macos")]
+    {
+        (
+            "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_macos",
+            "yt-dlp",
+        )
+    }
+    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+    {
+        (
+            "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_linux",
+            "yt-dlp",
+        )
+    }
+}
+
+/// 1-Click official standalone `yt-dlp` installer from GitHub Releases into `<app_data_dir>/bin/`.
+pub fn spawn_ytdlp_installer(lang: Lang, tx: mpsc::Sender<WorkerMessage>) {
     std::thread::spawn(move || {
-        let mut videos = Vec::new();
-        let mut audios = vec!["System audio (loopback)".to_string()];
+        let bin_dir = managed_bin_dir();
+        if let Err(e) = std::fs::create_dir_all(&bin_dir) {
+            let _ = tx.send(WorkerMessage::YtdlpInstallFinished {
+                ok: false,
+                binary_path: None,
+                version: String::new(),
+                message: format!(
+                    "{}: {e}",
+                    lang.pick("Failed to create engine folder", "Falha ao criar pasta de motores")
+                ),
+            });
+            return;
+        }
+
+        let (url, filename) = ytdlp_official_download_spec();
+        let target_path = bin_dir.join(filename);
+        let part_path = bin_dir.join(format!("{filename}.part"));
+
+        let _ = tx.send(WorkerMessage::YtdlpInstallProgress {
+            progress: 0.03,
+            status_text: lang
+                .pick(
+                    "Connecting to official yt-dlp GitHub release...",
+                    "Conectando ao GitHub oficial do yt-dlp...",
+                )
+                .into(),
+        });
+
+        let agent = ureq::AgentBuilder::new()
+            .timeout_connect(Duration::from_secs(20))
+            .timeout_read(Duration::from_secs(60))
+            .build();
+
+        let resp = match agent.get(url).call() {
+            Ok(r) => r,
+            Err(e) => {
+                let _ = tx.send(WorkerMessage::YtdlpInstallFinished {
+                    ok: false,
+                    binary_path: None,
+                    version: String::new(),
+                    message: format!(
+                        "{}: {e}",
+                        lang.pick("Could not download yt-dlp", "Nao foi possivel baixar o yt-dlp")
+                    ),
+                });
+                return;
+            }
+        };
+
+        let total = resp
+            .header("Content-Length")
+            .and_then(|v| v.parse::<u64>().ok());
+        let mut reader = resp.into_reader();
+        let mut file = match std::fs::File::create(&part_path) {
+            Ok(f) => f,
+            Err(e) => {
+                let _ = tx.send(WorkerMessage::YtdlpInstallFinished {
+                    ok: false,
+                    binary_path: None,
+                    version: String::new(),
+                    message: format!("I/O error: {e}"),
+                });
+                return;
+            }
+        };
+
+        let mut downloaded = 0u64;
+        let mut buf = [0u8; 32_768];
+        let mut last_emit = Instant::now();
+        loop {
+            match reader.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    if let Err(e) = file.write_all(&buf[..n]) {
+                        let _ = std::fs::remove_file(&part_path);
+                        let _ = tx.send(WorkerMessage::YtdlpInstallFinished {
+                            ok: false,
+                            binary_path: None,
+                            version: String::new(),
+                            message: format!("Write error: {e}"),
+                        });
+                        return;
+                    }
+                    downloaded += n as u64;
+                    if last_emit.elapsed() >= Duration::from_millis(80) {
+                        last_emit = Instant::now();
+                        let prog = total
+                            .filter(|&t| t > 0)
+                            .map(|t| (downloaded as f32 / t as f32).clamp(0.05, 0.96))
+                            .unwrap_or(0.5);
+                        let status_text = if let Some(t) = total {
+                            format!(
+                                "{} ({} / {})",
+                                lang.pick("Downloading yt-dlp...", "Baixando yt-dlp..."),
+                                format_bytes(downloaded),
+                                format_bytes(t)
+                            )
+                        } else {
+                            format!(
+                                "{} ({})",
+                                lang.pick("Downloading yt-dlp...", "Baixando yt-dlp..."),
+                                format_bytes(downloaded)
+                            )
+                        };
+                        let _ = tx.send(WorkerMessage::YtdlpInstallProgress {
+                            progress: prog,
+                            status_text,
+                        });
+                    }
+                }
+                Err(e) => {
+                    let _ = std::fs::remove_file(&part_path);
+                    let _ = tx.send(WorkerMessage::YtdlpInstallFinished {
+                        ok: false,
+                        binary_path: None,
+                        version: String::new(),
+                        message: format!("Network read error: {e}"),
+                    });
+                    return;
+                }
+            }
+        }
+        let _ = file.flush();
+        drop(file);
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if let Ok(meta) = std::fs::metadata(&part_path) {
+                let mut perms = meta.permissions();
+                perms.set_mode(0o755);
+                let _ = std::fs::set_permissions(&part_path, perms);
+            }
+        }
+
+        if target_path.exists() {
+            let _ = std::fs::remove_file(&target_path);
+        }
+        if let Err(e) = std::fs::rename(&part_path, &target_path) {
+            let _ = tx.send(WorkerMessage::YtdlpInstallFinished {
+                ok: false,
+                binary_path: None,
+                version: String::new(),
+                message: format!("Finalize error: {e}"),
+            });
+            return;
+        }
+
+        let ver = read_binary_first_line(&target_path, "--version")
+            .unwrap_or_else(|| "yt-dlp (installed)".into());
+        let msg = format!(
+            "{} ({ver})",
+            lang.pick(
+                "yt-dlp engine installed and ready!",
+                "Motor yt-dlp instalado e pronto!"
+            )
+        );
+        let _ = tx.send(WorkerMessage::YtdlpInstallFinished {
+            ok: true,
+            binary_path: Some(target_path),
+            version: ver,
+            message: msg,
+        });
+    });
+}
+
+/// 1-Click official HuggingFace `ggerganov/whisper.cpp` GGML model downloader into `<app_data_dir>/models/`.
+pub fn spawn_whisper_model_downloader(model: String, lang: Lang, tx: mpsc::Sender<WorkerMessage>) {
+    std::thread::spawn(move || {
+        let dir = whisper_models_dir();
+        if let Err(e) = std::fs::create_dir_all(&dir) {
+            let _ = tx.send(WorkerMessage::WhisperModelFinished {
+                model,
+                ok: false,
+                model_path: None,
+                message: format!("Folder error: {e}"),
+            });
+            return;
+        }
+
+        let clean = model.trim().to_string();
+        let filename = format!("ggml-{clean}.bin");
+        let url = format!(
+            "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/{filename}"
+        );
+        let target_path = dir.join(&filename);
+        let part_path = dir.join(format!("{filename}.part"));
+
+        let _ = tx.send(WorkerMessage::WhisperModelProgress {
+            model: clean.clone(),
+            progress: 0.02,
+            status_text: format!(
+                "{} {filename}...",
+                lang.pick("Downloading Whisper model", "Baixando modelo Whisper")
+            ),
+        });
+
+        let agent = ureq::AgentBuilder::new()
+            .timeout_connect(Duration::from_secs(20))
+            .timeout_read(Duration::from_secs(120))
+            .build();
+
+        let resp = match agent.get(&url).call() {
+            Ok(r) => r,
+            Err(e) => {
+                let _ = tx.send(WorkerMessage::WhisperModelFinished {
+                    model: clean,
+                    ok: false,
+                    model_path: None,
+                    message: format!("Download error: {e}"),
+                });
+                return;
+            }
+        };
+
+        let total = resp
+            .header("Content-Length")
+            .and_then(|v| v.parse::<u64>().ok());
+        let mut reader = resp.into_reader();
+        let mut file = match std::fs::File::create(&part_path) {
+            Ok(f) => f,
+            Err(e) => {
+                let _ = tx.send(WorkerMessage::WhisperModelFinished {
+                    model: clean,
+                    ok: false,
+                    model_path: None,
+                    message: format!("File error: {e}"),
+                });
+                return;
+            }
+        };
+
+        let mut downloaded = 0u64;
+        let mut buf = [0u8; 65_536];
+        let mut last_emit = Instant::now();
+        loop {
+            match reader.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    if let Err(e) = file.write_all(&buf[..n]) {
+                        let _ = std::fs::remove_file(&part_path);
+                        let _ = tx.send(WorkerMessage::WhisperModelFinished {
+                            model: clean,
+                            ok: false,
+                            model_path: None,
+                            message: format!("Write error: {e}"),
+                        });
+                        return;
+                    }
+                    downloaded += n as u64;
+                    if last_emit.elapsed() >= Duration::from_millis(100) {
+                        last_emit = Instant::now();
+                        let prog = total
+                            .filter(|&t| t > 0)
+                            .map(|t| (downloaded as f32 / t as f32).clamp(0.03, 0.98))
+                            .unwrap_or(0.5);
+                        let txt = if let Some(t) = total {
+                            format!(
+                                "{filename}: {} / {} ({:.0}%)",
+                                format_bytes(downloaded),
+                                format_bytes(t),
+                                prog * 100.0
+                            )
+                        } else {
+                            format!("{filename}: {}", format_bytes(downloaded))
+                        };
+                        let _ = tx.send(WorkerMessage::WhisperModelProgress {
+                            model: clean.clone(),
+                            progress: prog,
+                            status_text: txt,
+                        });
+                    }
+                }
+                Err(e) => {
+                    let _ = std::fs::remove_file(&part_path);
+                    let _ = tx.send(WorkerMessage::WhisperModelFinished {
+                        model: clean,
+                        ok: false,
+                        model_path: None,
+                        message: format!("Stream error: {e}"),
+                    });
+                    return;
+                }
+            }
+        }
+        let _ = file.flush();
+        drop(file);
+
+        if target_path.exists() {
+            let _ = std::fs::remove_file(&target_path);
+        }
+        if let Err(e) = std::fs::rename(&part_path, &target_path) {
+            let _ = tx.send(WorkerMessage::WhisperModelFinished {
+                model: clean,
+                ok: false,
+                model_path: None,
+                message: format!("Rename error: {e}"),
+            });
+            return;
+        }
+
+        let msg = format!(
+            "{} ({filename})",
+            lang.pick(
+                "Whisper model downloaded!",
+                "Modelo Whisper baixado com sucesso!"
+            )
+        );
+        let _ = tx.send(WorkerMessage::WhisperModelFinished {
+            model: clean,
+            ok: true,
+            model_path: Some(target_path),
+            message: msg,
+        });
+    });
+}
+
+/// Enumerates real video and audio capture hardware without inserting fake placeholder device names.
+pub fn spawn_device_enumeration(tx: mpsc::Sender<WorkerMessage>, ffmpeg_bin: Option<PathBuf>) {
+    std::thread::spawn(move || {
+        let mut videos: Vec<String> = Vec::new();
+        let mut audios: Vec<String> = Vec::new();
 
         #[cfg(target_os = "windows")]
-        if has_ffmpeg {
-            let mut cmd = Command::new("ffmpeg");
+        if let Some(ff) = ffmpeg_bin {
+            let mut cmd = Command::new(ff);
             cmd.args(["-hide_banner", "-f", "dshow", "-list_devices", "true", "-i", "dummy"]);
             configure_no_window(&mut cmd);
             if let Ok(out) = cmd.output() {
@@ -381,12 +913,12 @@ pub fn spawn_device_enumeration(tx: mpsc::Sender<WorkerMessage>, has_ffmpeg: boo
                     if let Some(start) = trimmed.find('"') {
                         if let Some(end_rel) = trimmed[start + 1..].find('"') {
                             let name = trimmed[start + 1..start + 1 + end_rel].to_string();
-                            if trimmed.to_lowercase().contains("(video)") || section == "video" {
+                            let lower = trimmed.to_ascii_lowercase();
+                            if lower.contains("(video)") || section == "video" {
                                 if !videos.contains(&name) {
                                     videos.push(name);
                                 }
-                            } else if trimmed.to_lowercase().contains("(audio)") || section == "audio"
-                            {
+                            } else if lower.contains("(audio)") || section == "audio" {
                                 if !audios.contains(&name) {
                                     audios.push(name);
                                 }
@@ -397,12 +929,53 @@ pub fn spawn_device_enumeration(tx: mpsc::Sender<WorkerMessage>, has_ffmpeg: boo
             }
         }
 
-        if videos.is_empty() {
-            videos.push("Default HD Camera".into());
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = ffmpeg_bin;
+            // 1. Enumerate real V4L2 video nodes `/dev/video*`
+            if let Ok(entries) = std::fs::read_dir("/dev") {
+                let mut dev_nodes: Vec<String> = entries
+                    .flatten()
+                    .filter_map(|e| e.file_name().into_string().ok())
+                    .filter(|n| n.starts_with("video"))
+                    .collect();
+                dev_nodes.sort();
+                for node in dev_nodes {
+                    let dev_path = format!("/dev/{node}");
+                    let sys_name_path = format!("/sys/class/video4linux/{node}/name");
+                    let label = if let Ok(friendly) = std::fs::read_to_string(&sys_name_path) {
+                        let clean = friendly.trim();
+                        if clean.is_empty() {
+                            dev_path
+                        } else {
+                            format!("{clean} ({dev_path})")
+                        }
+                    } else {
+                        dev_path
+                    };
+                    videos.push(label);
+                }
+            }
+
+            // 2. Enumerate real PulseAudio / PipeWire audio sources via `pactl list short sources`
+            let mut pactl = Command::new("pactl");
+            pactl.args(["list", "short", "sources"]);
+            if let Ok(out) = pactl.output() {
+                if out.status.success() {
+                    let stdout = String::from_utf8_lossy(&out.stdout);
+                    for line in stdout.lines() {
+                        let cols: Vec<&str> = line.split_whitespace().collect();
+                        if let Some(src_name) = cols.get(1) {
+                            let s = (*src_name).to_string();
+                            if !s.is_empty() && !audios.contains(&s) {
+                                audios.push(s);
+                            }
+                        }
+                    }
+                }
+            }
         }
-        if audios.len() == 1 {
-            audios.push("Default Microphone".into());
-        }
+
         let _ = tx.send(WorkerMessage::DevicesEnumerated {
             video_devices: videos,
             audio_devices: audios,
@@ -495,20 +1068,118 @@ pub fn open_in_os(path: &str) {
     {
         let _ = Command::new("open").arg(path).spawn();
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
     {
         let _ = Command::new("xdg-open").arg(path).spawn();
     }
 }
 
-/// Starts a real `ffmpeg` screen recording (`recorder.js` `screenArgs`).
+fn is_loopback_audio_name(name: &str) -> bool {
+    let l = name.to_ascii_lowercase();
+    l.contains("monitor")
+        || l.contains("stereo mix")
+        || l.contains("mixagem")
+        || l.contains("loopback")
+        || l.contains("virtual-audio-capturer")
+        || l.contains("what u hear")
+        || l.contains("cable output")
+}
+
+#[cfg(not(target_os = "windows"))]
+fn detect_linux_screen_size() -> (u32, u32) {
+    if let Ok(out) = Command::new("xrandr").arg("--current").output() {
+        if out.status.success() {
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            for line in stdout.lines() {
+                if line.contains('*') {
+                    if let Some(res_tok) = line.split_whitespace().next() {
+                        if let Some((w_s, h_s)) = res_tok.split_once('x') {
+                            if let (Ok(w), Ok(h)) = (w_s.parse::<u32>(), h_s.parse::<u32>()) {
+                                if w >= 320 && h >= 240 {
+                                    return (w, h);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    (1920, 1080)
+}
+
+#[cfg(not(target_os = "windows"))]
+fn extract_v4l2_device_node(label: &str) -> String {
+    if let Some(open_idx) = label.rfind("(/dev/video") {
+        let rest = &label[open_idx + 1..];
+        if let Some(close_idx) = rest.find(')') {
+            return rest[..close_idx].to_string();
+        }
+    }
+    label.trim().to_string()
+}
+
+fn spawn_and_verify_capture_child(mut cmd: Command, kind: &str, out_path: String, auto_stop_sec: Option<u64>, lang: Lang) -> Result<ActiveRecording, String> {
+    cmd.stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    configure_no_window(&mut cmd);
+
+    let mut child = cmd.spawn().map_err(|e| {
+        format!(
+            "{}: {e}",
+            lang.pick("Could not start FFmpeg capture", "Nao foi possivel iniciar captura FFmpeg")
+        )
+    })?;
+
+    std::thread::sleep(Duration::from_millis(220));
+    if let Ok(Some(status)) = child.try_wait() {
+        let mut err_detail = String::new();
+        if let Some(mut se) = child.stderr.take() {
+            let _ = se.read_to_string(&mut err_detail);
+        }
+        let last = err_detail
+            .lines()
+            .rev()
+            .find(|l| !l.trim().is_empty())
+            .unwrap_or("device initialization failed");
+        let _ = std::fs::remove_file(&out_path);
+        return Err(format!(
+            "{} ({status}): {last}",
+            lang.pick("Capture failed to start", "Falha ao iniciar captura")
+        ));
+    }
+
+    Ok(ActiveRecording {
+        kind: kind.into(),
+        output_path: out_path,
+        started_at: Instant::now(),
+        paused_accum: Duration::ZERO,
+        paused_at: None,
+        auto_stop_sec,
+        child: Some(child),
+    })
+}
+
+/// Starts a real hardware screen recording (`gdigrab` + `dshow` on Windows; `x11grab` + `pulse` on Linux).
 pub fn start_screen_recording(
     library_dir: &str,
     fps: u32,
     quality: &str,
+    audio_source_mode: &str, // "none" | "system" | "mic" | "both"
+    audio_devices: &[String],
     custom_area: Option<(i32, i32, u32, u32)>,
     auto_stop_sec: Option<u64>,
+    lang: Lang,
 ) -> Result<ActiveRecording, String> {
+    let ffmpeg_bin = resolve_tool_binary("ffmpeg").ok_or_else(|| {
+        lang.pick(
+            "FFmpeg binary not found in bin/ or PATH. Place ffmpeg in bin/ or install it.",
+            "FFmpeg nao encontrado em bin/ ou no PATH. Coloque o ffmpeg em bin/ ou instale-o.",
+        )
+        .to_string()
+    })?;
+
     let _ = std::fs::create_dir_all(library_dir);
     let out_path = Path::new(library_dir)
         .join(format!("screen-{}.mp4", now_epoch_secs()))
@@ -521,28 +1192,122 @@ pub fn start_screen_recording(
         _ => "23",
     };
 
-    let mut cmd = Command::new("ffmpeg");
+    let sys_dev = audio_devices.iter().find(|d| is_loopback_audio_name(d)).cloned();
+    let mic_dev = audio_devices.iter().find(|d| !is_loopback_audio_name(d)).cloned();
+
+    let selected_audios: Vec<String> = match audio_source_mode {
+        "none" => Vec::new(),
+        "system" => {
+            if let Some(s) = sys_dev {
+                vec![s]
+            } else {
+                #[cfg(not(target_os = "windows"))]
+                {
+                    vec!["default".into()]
+                }
+                #[cfg(target_os = "windows")]
+                {
+                    return Err(lang
+                        .pick(
+                            "No system loopback audio source (e.g. Stereo Mix) detected. Enable Stereo Mix in Windows Sound or choose Audio: None / Microphone.",
+                            "Nenhuma fonte de audio do sistema (ex.: Mixagem Estereo) detectada. Ative a Mixagem Estereo no Windows ou escolha Audio: Nenhum / Microfone.",
+                        )
+                        .into());
+                }
+            }
+        }
+        "mic" => {
+            if let Some(m) = mic_dev.or(sys_dev) {
+                vec![m]
+            } else {
+                return Err(lang
+                    .pick(
+                        "No microphone detected. Connect a microphone or select Audio: None.",
+                        "Nenhum microfone detectado. Conecte um microfone ou selecione Audio: Nenhum.",
+                    )
+                    .into());
+            }
+        }
+        "both" => match (sys_dev, mic_dev) {
+            (Some(s), Some(m)) if s != m => vec![s, m],
+            (Some(only), None) | (None, Some(only)) => vec![only],
+            (Some(same), Some(_)) => vec![same],
+            (None, None) => {
+                return Err(lang
+                    .pick(
+                        "No system or microphone audio sources detected. Choose Audio: None.",
+                        "Nenhuma fonte de audio detectada no sistema. Escolha Audio: Nenhum.",
+                    )
+                    .into());
+            }
+        },
+        _ => Vec::new(),
+    };
+
+    let mut cmd = Command::new(ffmpeg_bin);
     cmd.args(["-y", "-hide_banner"]);
+
     #[cfg(target_os = "windows")]
     {
-        cmd.args(["-f", "gdigrab", "-framerate", &fps.to_string()]);
+        cmd.args(["-f", "gdigrab", "-draw_mouse", "1", "-framerate", &fps.to_string()]);
         if let Some((x, y, w, h)) = custom_area {
+            let even_w = (w.max(64) / 2) * 2;
+            let even_h = (h.max(64) / 2) * 2;
             cmd.args([
                 "-offset_x",
                 &x.to_string(),
                 "-offset_y",
                 &y.to_string(),
                 "-video_size",
-                &format!("{w}x{h}"),
+                &format!("{even_w}x{even_h}"),
             ]);
         }
         cmd.args(["-i", "desktop"]);
+        for adev in &selected_audios {
+            cmd.args(["-f", "dshow", "-i", &format!("audio={adev}")]);
+        }
     }
+
     #[cfg(not(target_os = "windows"))]
     {
-        let _ = custom_area;
-        cmd.args(["-f", "lavfi", "-i", &format!("color=c=black:s=1280x720:r={fps}")]);
+        let display = std::env::var("DISPLAY")
+            .ok()
+            .filter(|d| !d.trim().is_empty())
+            .unwrap_or_else(|| ":0.0".into());
+        let (x, y, w, h) = if let Some((cx, cy, cw, ch)) = custom_area {
+            (cx.max(0), cy.max(0), (cw.max(64) / 2) * 2, (ch.max(64) / 2) * 2)
+        } else {
+            let (sw, sh) = detect_linux_screen_size();
+            (0, 0, (sw / 2) * 2, (sh / 2) * 2)
+        };
+        cmd.args([
+            "-f",
+            "x11grab",
+            "-draw_mouse",
+            "1",
+            "-framerate",
+            &fps.to_string(),
+            "-video_size",
+            &format!("{w}x{h}"),
+            "-i",
+            &format!("{display}+{x},{y}"),
+        ]);
+        for adev in &selected_audios {
+            cmd.args(["-f", "pulse", "-i", adev]);
+        }
     }
+
+    if selected_audios.len() == 2 {
+        cmd.args([
+            "-filter_complex",
+            "[1:a][2:a]amix=inputs=2:duration=longest[aout]",
+            "-map",
+            "0:v",
+            "-map",
+            "[aout]",
+        ]);
+    }
+
     cmd.args([
         "-c:v",
         "libx264",
@@ -553,35 +1318,45 @@ pub fn start_screen_recording(
         "-pix_fmt",
         "yuv420p",
     ]);
+    if !selected_audios.is_empty() {
+        cmd.args(["-c:a", "aac", "-b:a", "160k"]);
+    }
     if let Some(sec) = auto_stop_sec {
         if sec > 0 {
             cmd.args(["-t", &sec.to_string()]);
         }
     }
     cmd.arg(&out_path);
-    cmd.stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    configure_no_window(&mut cmd);
 
-    let child = cmd.spawn().ok();
-    Ok(ActiveRecording {
-        kind: "screen".into(),
-        output_path: out_path,
-        started_at: Instant::now(),
-        paused_accum: Duration::ZERO,
-        paused_at: None,
-        auto_stop_sec,
-        child,
-    })
+    spawn_and_verify_capture_child(cmd, "screen", out_path, auto_stop_sec, lang)
 }
 
+/// Starts a real hardware audio recording (`dshow` on Windows, `pulse`/`alsa` on Linux) - never synthesizes a 440 Hz tone.
 pub fn start_audio_recording(
     library_dir: &str,
     device: &str,
     codec: &str,
     bitrate_kbps: u32,
+    lang: Lang,
 ) -> Result<ActiveRecording, String> {
+    let ffmpeg_bin = resolve_tool_binary("ffmpeg").ok_or_else(|| {
+        lang.pick(
+            "FFmpeg binary not found in bin/ or PATH.",
+            "FFmpeg nao encontrado em bin/ ou no PATH.",
+        )
+        .to_string()
+    })?;
+
+    let trimmed_dev = device.trim();
+    if trimmed_dev.is_empty() {
+        return Err(lang
+            .pick(
+                "No real audio input device available. Connect a microphone or enable a loopback audio source.",
+                "Nenhum dispositivo real de entrada de audio disponivel. Conecte um microfone ou ative uma fonte de loopback.",
+            )
+            .into());
+    }
+
     let _ = std::fs::create_dir_all(library_dir);
     let (acodec, ext) = match codec {
         "aac" => ("aac", "m4a"),
@@ -594,96 +1369,105 @@ pub fn start_audio_recording(
         .to_string_lossy()
         .to_string();
 
-    let mut cmd = Command::new("ffmpeg");
+    let mut cmd = Command::new(ffmpeg_bin);
     cmd.args(["-y", "-hide_banner"]);
     #[cfg(target_os = "windows")]
     {
-        if device.contains("loopback") || device.is_empty() {
-            cmd.args(["-f", "lavfi", "-i", "sine=frequency=440:sample_rate=44100"]);
-        } else {
-            cmd.args(["-f", "dshow", "-i", &format!("audio={device}")]);
-        }
+        cmd.args(["-f", "dshow", "-i", &format!("audio={trimmed_dev}")]);
     }
     #[cfg(not(target_os = "windows"))]
     {
-        let _ = device;
-        cmd.args(["-f", "lavfi", "-i", "sine=frequency=440:sample_rate=44100"]);
+        let input_fmt = if trimmed_dev.starts_with("hw:") || trimmed_dev.starts_with("plughw:") {
+            "alsa"
+        } else {
+            "pulse"
+        };
+        cmd.args(["-f", input_fmt, "-i", trimmed_dev]);
     }
     cmd.args(["-c:a", acodec]);
     if ext == "mp3" || ext == "m4a" {
         cmd.args(["-b:a", &format!("{bitrate_kbps}k")]);
     }
     cmd.arg(&out_path);
-    cmd.stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    configure_no_window(&mut cmd);
 
-    let child = cmd.spawn().ok();
-    Ok(ActiveRecording {
-        kind: "audio".into(),
-        output_path: out_path,
-        started_at: Instant::now(),
-        paused_accum: Duration::ZERO,
-        paused_at: None,
-        auto_stop_sec: None,
-        child,
-    })
+    spawn_and_verify_capture_child(cmd, "audio", out_path, None, lang)
 }
 
+/// Starts a real webcam recording (`dshow` on Windows, `v4l2` `/dev/video*` on Linux) - never records `testsrc`.
 pub fn start_device_recording(
     library_dir: &str,
     video_dev: &str,
     audio_dev: &str,
     resolution: &str,
+    lang: Lang,
 ) -> Result<ActiveRecording, String> {
+    let ffmpeg_bin = resolve_tool_binary("ffmpeg").ok_or_else(|| {
+        lang.pick(
+            "FFmpeg binary not found in bin/ or PATH.",
+            "FFmpeg nao encontrado em bin/ ou no PATH.",
+        )
+        .to_string()
+    })?;
+
+    let vdev = video_dev.trim();
+    if vdev.is_empty() {
+        return Err(lang
+            .pick(
+                "No camera device connected. Connect a USB or integrated webcam and refresh devices.",
+                "Nenhuma camera conectada. Conecte uma webcam USB ou integrada e atualize os dispositivos.",
+            )
+            .into());
+    }
+
     let _ = std::fs::create_dir_all(library_dir);
     let out_path = Path::new(library_dir)
         .join(format!("device-{}.mp4", now_epoch_secs()))
         .to_string_lossy()
         .to_string();
 
-    let mut cmd = Command::new("ffmpeg");
+    let mut cmd = Command::new(ffmpeg_bin);
     cmd.args(["-y", "-hide_banner"]);
+    let adev = audio_dev.trim();
+
     #[cfg(target_os = "windows")]
     {
-        if video_dev == "Default HD Camera" || video_dev.is_empty() {
-            cmd.args([
-                "-f",
-                "lavfi",
-                "-i",
-                &format!("testsrc=size={resolution}:rate=30"),
-            ]);
+        let spec = if !adev.is_empty() {
+            format!("video={vdev}:audio={adev}")
         } else {
-            let spec = if !audio_dev.is_empty() && !audio_dev.contains("loopback") {
-                format!("video={video_dev}:audio={audio_dev}")
-            } else {
-                format!("video={video_dev}")
-            };
-            cmd.args([
-                "-f",
-                "dshow",
-                "-rtbufsize",
-                "100M",
-                "-framerate",
-                "30",
-                "-video_size",
-                resolution,
-                "-i",
-                &spec,
-            ]);
-        }
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        let _ = (video_dev, audio_dev);
+            format!("video={vdev}")
+        };
         cmd.args([
             "-f",
-            "lavfi",
+            "dshow",
+            "-rtbufsize",
+            "128M",
+            "-framerate",
+            "30",
+            "-video_size",
+            resolution,
             "-i",
-            &format!("testsrc=size={resolution}:rate=30"),
+            &spec,
         ]);
     }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        let node = extract_v4l2_device_node(vdev);
+        cmd.args([
+            "-f",
+            "v4l2",
+            "-framerate",
+            "30",
+            "-video_size",
+            resolution,
+            "-i",
+            &node,
+        ]);
+        if !adev.is_empty() {
+            cmd.args(["-f", "pulse", "-i", adev]);
+        }
+    }
+
     cmd.args([
         "-c:v",
         "libx264",
@@ -693,37 +1477,46 @@ pub fn start_device_recording(
         "23",
         "-pix_fmt",
         "yuv420p",
-        &out_path,
     ]);
-    cmd.stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    configure_no_window(&mut cmd);
+    if !adev.is_empty() {
+        cmd.args(["-c:a", "aac", "-b:a", "160k"]);
+    }
+    cmd.arg(&out_path);
 
-    let child = cmd.spawn().ok();
-    Ok(ActiveRecording {
-        kind: "device".into(),
-        output_path: out_path,
-        started_at: Instant::now(),
-        paused_accum: Duration::ZERO,
-        paused_at: None,
-        auto_stop_sec: None,
-        child,
-    })
+    spawn_and_verify_capture_child(cmd, "device", out_path, None, lang)
 }
 
-/// Runs a real FFmpeg conversion task on a background thread and parses `Duration:` / `time=` progress.
+/// Runs a real FFmpeg conversion task via resolved `ffmpeg` binary and parses `Duration:` / `time=` progress.
 pub fn spawn_ffmpeg_task(
     id: u64,
     args: Vec<String>,
     output_path: String,
     cancel_flag: Arc<AtomicBool>,
+    lang: Lang,
     tx: mpsc::Sender<WorkerMessage>,
 ) {
     std::thread::spawn(move || {
         if let Some(parent) = Path::new(&output_path).parent() {
             let _ = std::fs::create_dir_all(parent);
         }
+        let Some(ffmpeg_bin) = resolve_tool_binary("ffmpeg") else {
+            let _ = tx.send(WorkerMessage::ConverterUpdate {
+                id,
+                status: TaskStatus::Failed,
+                progress: 0.0,
+                duration_sec: None,
+                elapsed_sec: 0,
+                error: Some(
+                    lang.pick(
+                        "FFmpeg not found in bin/ or PATH.",
+                        "FFmpeg nao encontrado em bin/ ou no PATH.",
+                    )
+                    .into(),
+                ),
+            });
+            return;
+        };
+
         let _ = tx.send(WorkerMessage::ConverterUpdate {
             id,
             status: TaskStatus::Starting,
@@ -733,7 +1526,7 @@ pub fn spawn_ffmpeg_task(
             error: None,
         });
 
-        let mut cmd = Command::new("ffmpeg");
+        let mut cmd = Command::new(ffmpeg_bin);
         cmd.args(&args)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -749,7 +1542,7 @@ pub fn spawn_ffmpeg_task(
                     progress: 0.0,
                     duration_sec: None,
                     elapsed_sec: 0,
-                    error: Some(format!("ffmpeg unavailable: {e}")),
+                    error: Some(format!("ffmpeg error: {e}")),
                 });
                 return;
             }
@@ -784,13 +1577,11 @@ pub fn spawn_ffmpeg_task(
                             continue;
                         }
                         last_line = line.clone();
-                        if total_dur.is_none() {
-                            if let Some(d) = parse_hms_after(&line, "Duration:") {
-                                total_dur = Some(d.max(1));
-                            }
+                        if total_dur.is_none() && line.contains("Duration:") {
+                            total_dur = parse_hms_after(&line, "Duration:");
                         }
                         if let Some(elapsed) = parse_hms_after(&line, "time=") {
-                            let prog = if let Some(d) = total_dur {
+                            let prog = if let Some(d) = total_dur.filter(|&d| d > 0) {
                                 (elapsed as f32 / d as f32).clamp(0.0, 0.99)
                             } else {
                                 0.5
@@ -849,8 +1640,15 @@ pub fn spawn_ffmpeg_task(
     });
 }
 
-/// Synthesizes a clean multi-tone speech-cadence WAV file for Text-to-Speech (`ConverterTool::Tts`).
-pub fn spawn_tts_task(id: u64, text: String, output_path: String, tx: mpsc::Sender<WorkerMessage>) {
+/// Real Text-to-Speech synthesis (`System.Speech` SAPI on Windows; `piper` / `espeak-ng` / `spd-say` on Linux).
+pub fn spawn_tts_task(
+    id: u64,
+    text: String,
+    voice_hint: String,
+    output_path: String,
+    lang: Lang,
+    tx: mpsc::Sender<WorkerMessage>,
+) {
     std::thread::spawn(move || {
         if let Some(parent) = Path::new(&output_path).parent() {
             let _ = std::fs::create_dir_all(parent);
@@ -858,37 +1656,263 @@ pub fn spawn_tts_task(id: u64, text: String, output_path: String, tx: mpsc::Send
         let _ = tx.send(WorkerMessage::ConverterUpdate {
             id,
             status: TaskStatus::Running,
-            progress: 0.35,
-            duration_sec: Some(3),
-            elapsed_sec: 1,
+            progress: 0.25,
+            duration_sec: None,
+            elapsed_sec: 0,
             error: None,
         });
-        match write_sine_wav(&output_path, &text) {
-            Ok(()) => {
-                let _ = tx.send(WorkerMessage::ConverterUpdate {
-                    id,
-                    status: TaskStatus::Completed,
-                    progress: 1.0,
-                    duration_sec: Some(3),
-                    elapsed_sec: 3,
-                    error: None,
-                });
-            }
-            Err(e) => {
+
+        let wants_mp3 = output_path.to_ascii_lowercase().ends_with(".mp3");
+        let wav_target = if wants_mp3 {
+            std::env::temp_dir()
+                .join(format!("mcs-tts-{id}.wav"))
+                .to_string_lossy()
+                .to_string()
+        } else {
+            output_path.clone()
+        };
+
+        let synth_res = synthesize_speech_to_wav(id, &text, &voice_hint, &wav_target, lang);
+        if let Err(err_msg) = synth_res {
+            let _ = std::fs::remove_file(&wav_target);
+            let _ = tx.send(WorkerMessage::ConverterUpdate {
+                id,
+                status: TaskStatus::Failed,
+                progress: 0.0,
+                duration_sec: None,
+                elapsed_sec: 0,
+                error: Some(err_msg),
+            });
+            return;
+        }
+
+        if wants_mp3 {
+            let Some(ffmpeg_bin) = resolve_tool_binary("ffmpeg") else {
+                let _ = std::fs::remove_file(&wav_target);
                 let _ = tx.send(WorkerMessage::ConverterUpdate {
                     id,
                     status: TaskStatus::Failed,
                     progress: 0.0,
                     duration_sec: None,
                     elapsed_sec: 0,
-                    error: Some(e),
+                    error: Some(
+                        lang.pick(
+                            "FFmpeg is required to encode TTS output as MP3.",
+                            "O FFmpeg e necessario para converter a narracao em MP3.",
+                        )
+                        .into(),
+                    ),
                 });
+                return;
+            };
+            let mut cmd = Command::new(ffmpeg_bin);
+            cmd.args([
+                "-y",
+                "-hide_banner",
+                "-i",
+                &wav_target,
+                "-c:a",
+                "libmp3lame",
+                "-b:a",
+                "192k",
+                &output_path,
+            ]);
+            configure_no_window(&mut cmd);
+            let ok = cmd.status().is_ok_and(|s| s.success());
+            let _ = std::fs::remove_file(&wav_target);
+            if !ok {
+                let _ = tx.send(WorkerMessage::ConverterUpdate {
+                    id,
+                    status: TaskStatus::Failed,
+                    progress: 0.0,
+                    duration_sec: None,
+                    elapsed_sec: 0,
+                    error: Some(
+                        lang.pick(
+                            "Failed to encode synthesized WAV speech to MP3.",
+                            "Falha ao codificar voz sintetizada em MP3.",
+                        )
+                        .into(),
+                    ),
+                });
+                return;
             }
         }
+
+        let _ = tx.send(WorkerMessage::ConverterUpdate {
+            id,
+            status: TaskStatus::Completed,
+            progress: 1.0,
+            duration_sec: None,
+            elapsed_sec: 1,
+            error: None,
+        });
     });
 }
 
-/// Native Whisper decoder defaults from `whisper-cli.exe` (`0x140046210`, `.rdata` `0x140220248`).
+#[cfg(target_os = "windows")]
+fn synthesize_speech_to_wav(
+    id: u64,
+    text: &str,
+    voice_hint: &str,
+    wav_out: &str,
+    lang: Lang,
+) -> Result<(), String> {
+    let culture = if voice_hint.starts_with("pt") {
+        "pt-BR"
+    } else if voice_hint.starts_with("en_GB") || voice_hint.starts_with("en-GB") {
+        "en-GB"
+    } else if voice_hint.starts_with("es") {
+        "es-ES"
+    } else {
+        "en-US"
+    };
+    let gender = if voice_hint.to_ascii_lowercase().contains("female") {
+        "Female"
+    } else if voice_hint.to_ascii_lowercase().contains("male") {
+        "Male"
+    } else {
+        ""
+    };
+
+    let txt_file = std::env::temp_dir().join(format!("mcs-tts-input-{id}.txt"));
+    std::fs::write(&txt_file, text).map_err(|e| e.to_string())?;
+
+    let ps_script = r#"
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Speech
+$synth = New-Object System.Speech.Synthesis.SpeechSynthesizer
+$targetCulture = $env:MCS_TTS_CULTURE
+$targetGender = $env:MCS_TTS_GENDER
+$voices = $synth.GetInstalledVoices() | Where-Object { $_.Enabled }
+$chosen = $null
+if ($targetGender -ne '') {
+    $chosen = $voices | Where-Object { $_.VoiceInfo.Culture.Name -like "$targetCulture*" -and $_.VoiceInfo.Gender.ToString() -eq $targetGender } | Select-Object -First 1
+}
+if (-not $chosen) {
+    $chosen = $voices | Where-Object { $_.VoiceInfo.Culture.Name -like "$targetCulture*" } | Select-Object -First 1
+}
+if ($chosen) {
+    $synth.SelectVoice($chosen.VoiceInfo.Name)
+}
+$text = [System.IO.File]::ReadAllText($env:MCS_TTS_INPUT, [System.Text.Encoding]::UTF8)
+$synth.SetOutputToWaveFile($env:MCS_TTS_OUTPUT)
+$synth.Speak($text)
+$synth.Dispose()
+"#;
+
+    let mut cmd = Command::new("powershell");
+    cmd.args(["-NoProfile", "-NonInteractive", "-Command", ps_script])
+        .env("MCS_TTS_CULTURE", culture)
+        .env("MCS_TTS_GENDER", gender)
+        .env("MCS_TTS_INPUT", &txt_file)
+        .env("MCS_TTS_OUTPUT", wav_out);
+    configure_no_window(&mut cmd);
+
+    let out = cmd.output();
+    let _ = std::fs::remove_file(&txt_file);
+
+    match out {
+        Ok(res) if res.status.success() => {
+            let valid = std::fs::metadata(wav_out).is_ok_and(|m| m.len() > 44);
+            if valid {
+                Ok(())
+            } else {
+                Err(lang
+                    .pick(
+                        "Windows SpeechSynthesizer produced an empty audio file. Check installed Windows SAPI voices.",
+                        "O sintetizador de voz do Windows gerou um arquivo vazio. Verifique as vozes instaladas no Windows.",
+                    )
+                    .into())
+            }
+        }
+        Ok(res) => {
+            let err = String::from_utf8_lossy(&res.stderr).trim().to_string();
+            Err(format!(
+                "{}: {err}",
+                lang.pick("Windows speech synthesis failed", "Falha na sintese de voz do Windows")
+            ))
+        }
+        Err(e) => Err(format!("PowerShell speech error: {e}")),
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn synthesize_speech_to_wav(
+    _id: u64,
+    text: &str,
+    voice_hint: &str,
+    wav_out: &str,
+    lang: Lang,
+) -> Result<(), String> {
+    let voice_code = if voice_hint.starts_with("pt") {
+        "pt-br"
+    } else if voice_hint.starts_with("es") {
+        "es"
+    } else if voice_hint.starts_with("en_GB") {
+        "en-gb"
+    } else {
+        "en-us"
+    };
+
+    if let Some(piper_bin) = resolve_tool_binary("piper") {
+        let model_cand = app_data_dir().join("models").join("piper-voice.onnx");
+        if model_cand.is_file() {
+            let mut cmd = Command::new(piper_bin);
+            cmd.args([
+                "--model",
+                &model_cand.to_string_lossy(),
+                "--output_file",
+                wav_out,
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+            if let Ok(mut child) = cmd.spawn() {
+                if let Some(mut sin) = child.stdin.take() {
+                    let _ = sin.write_all(text.as_bytes());
+                }
+                if child.wait().is_ok_and(|s| s.success())
+                    && std::fs::metadata(wav_out).is_ok_and(|m| m.len() > 44)
+                {
+                    return Ok(());
+                }
+            }
+        }
+    }
+
+    for bin_name in ["espeak-ng", "espeak"] {
+        if let Some(es_bin) = resolve_tool_binary(bin_name) {
+            let status = Command::new(es_bin)
+                .args(["-v", voice_code, "-w", wav_out, text])
+                .status();
+            if status.is_ok_and(|s| s.success())
+                && std::fs::metadata(wav_out).is_ok_and(|m| m.len() > 44)
+            {
+                return Ok(());
+            }
+        }
+    }
+
+    if let Some(spd_bin) = resolve_tool_binary("spd-say") {
+        let _ = Command::new(spd_bin).args(["-w", text]).status();
+        return Err(lang
+            .pick(
+                "spd-say spoke via audio output, but file export requires 'espeak-ng' or 'piper'. Install espeak-ng (e.g. sudo apt install espeak-ng).",
+                "O spd-say reproduziu o audio, mas exportar arquivo requer 'espeak-ng' ou 'piper'. Instale o espeak-ng (ex.: sudo apt install espeak-ng).",
+            )
+            .into());
+    }
+
+    Err(lang
+        .pick(
+            "No speech synthesizer found on Linux. Install 'espeak-ng' (sudo apt install espeak-ng) or place 'piper' in bin/.",
+            "Nenhum sintetizador de voz encontrado no Linux. Instale 'espeak-ng' (sudo apt install espeak-ng) ou coloque o 'piper' em bin/.",
+        )
+        .into())
+}
+
+/// Native Whisper decoder defaults from `whisper-cli.exe` (`0x140046210`, `0x14000a110`, `.rdata` `0x140220248`).
 #[derive(Debug, Clone)]
 pub struct WhisperDecoderParams {
     pub threads: u32,
@@ -900,6 +1924,7 @@ pub struct WhisperDecoderParams {
     pub logprob_thold: f32,
     pub no_speech_thold: f32,
     pub temperature_inc: f32,
+    pub grammar_penalty: f32,
 }
 
 impl WhisperDecoderParams {
@@ -917,11 +1942,66 @@ impl WhisperDecoderParams {
             logprob_thold: -1.00,
             no_speech_thold: 0.60,
             temperature_inc: 0.20,
+            grammar_penalty: 100.0, // 0x42c80000 in whisper_full_default_params_by_ref (0x140046210)
         }
+    }
+
+    /// Builds CLI flags matching decompiled `whisper_params_parse` (`0x14000a110`).
+    pub fn build_cli_args(
+        &self,
+        model_path: &Path,
+        out_without_ext: &Path,
+        wav_input: &str,
+        language: &str,
+        format: &str,
+        diarize: bool,
+    ) -> Vec<String> {
+        let mut args = vec![
+            "-m".into(),
+            model_path.to_string_lossy().into_owned(),
+            "-t".into(),
+            self.threads.to_string(),
+            "-bs".into(),
+            self.beam_size.to_string(),
+            "-bo".into(),
+            self.best_of.to_string(),
+            "-mc".into(),
+            self.max_text_ctx.to_string(),
+            "-wt".into(),
+            format!("{:.2}", self.word_thold),
+            "-et".into(),
+            format!("{:.2}", self.entropy_thold),
+            "-lpt".into(),
+            format!("{:.2}", self.logprob_thold),
+            "-nth".into(),
+            format!("{:.2}", self.no_speech_thold),
+            "-tpi".into(),
+            format!("{:.2}", self.temperature_inc),
+            "--grammar-penalty".into(),
+            format!("{:.2}", self.grammar_penalty),
+            "-of".into(),
+            out_without_ext.to_string_lossy().into_owned(),
+            "-f".into(),
+            wav_input.to_string(),
+        ];
+        if diarize {
+            args.push("-di".into());
+        }
+        let clean_lang = language.trim().to_ascii_lowercase();
+        if !clean_lang.is_empty() && clean_lang != "auto" {
+            args.push("-l".into());
+            args.push(clean_lang);
+        }
+        match format {
+            "vtt" => args.push("-ovtt".into()),
+            "txt" => args.push("-otxt".into()),
+            _ => args.push("-osrt".into()),
+        }
+        args
     }
 }
 
-/// Generates a subtitle sidecar file (`.srt` / `.vtt` / `.txt`) for `ConverterTool::Transcribe`.
+/// Honest Whisper transcription task - never writes fake `[Transcribed ...]` placeholder files.
 pub fn spawn_transcribe_task(
     id: u64,
     input_path: String,
@@ -929,101 +2009,144 @@ pub fn spawn_transcribe_task(
     format: String,
     language: String,
     model: String,
-    whisper_bin: Option<String>,
+    diarize: bool,
+    lang: Lang,
     tx: mpsc::Sender<WorkerMessage>,
 ) {
     std::thread::spawn(move || {
         if let Some(parent) = Path::new(&output_path).parent() {
             let _ = std::fs::create_dir_all(parent);
         }
-        let params = WhisperDecoderParams::from_native_defaults();
+
+        let Some(whisper_bin) = resolve_tool_binary("whisper-cli") else {
+            let _ = tx.send(WorkerMessage::ConverterUpdate {
+                id,
+                status: TaskStatus::Failed,
+                progress: 0.0,
+                duration_sec: None,
+                elapsed_sec: 0,
+                error: Some(
+                    lang.pick(
+                        "whisper-cli not found in bin/ or PATH. Place whisper-cli in <app_data>/bin/ to run speech transcription.",
+                        "whisper-cli nao encontrado em bin/ ou no PATH. Coloque o whisper-cli em <app_data>/bin/ para transcrever.",
+                    )
+                    .into(),
+                ),
+            });
+            return;
+        };
+
+        let Some(model_path) = resolve_whisper_model_path(&model) else {
+            let _ = tx.send(WorkerMessage::ConverterUpdate {
+                id,
+                status: TaskStatus::Failed,
+                progress: 0.0,
+                duration_sec: None,
+                elapsed_sec: 0,
+                error: Some(format!(
+                    "{} (ggml-{model}.bin)",
+                    lang.pick(
+                        "Whisper model file missing. Click 'Download Model (1-Click)' first",
+                        "Modelo Whisper ausente. Clique em 'Baixar Modelo (1-Clique)' primeiro"
+                    )
+                )),
+            });
+            return;
+        };
+
         let _ = tx.send(WorkerMessage::ConverterUpdate {
             id,
             status: TaskStatus::Running,
-            progress: 0.35,
+            progress: 0.15,
             duration_sec: None,
             elapsed_sec: 0,
             error: None,
         });
 
-        if let Some(bin) = whisper_bin {
-            let mut cmd = Command::new(bin);
-            cmd.args([
-                "-t",
-                &params.threads.to_string(),
-                "-bs",
-                &params.beam_size.to_string(),
-                "-bo",
-                &params.best_of.to_string(),
-                "-mc",
-                &params.max_text_ctx.to_string(),
-                "-wt",
-                &format!("{:.2}", params.word_thold),
-                "-et",
-                &format!("{:.2}", params.entropy_thold),
-                "-lpt",
-                &format!("{:.2}", params.logprob_thold),
-                "-tpinc",
-                &format!("{:.2}", params.temperature_inc),
-                "-l",
-                &language,
-                "-f",
+        // Pre-convert input media to 16 kHz mono PCM WAV via FFmpeg so `.mp4`, `.mkv`, `.mp3`, etc. work reliably
+        let temp_wav = std::env::temp_dir().join(format!("mcs-whisper-{id}.wav"));
+        let wav_input = if let Some(ffmpeg_bin) = resolve_tool_binary("ffmpeg") {
+            let mut ff = Command::new(ffmpeg_bin);
+            ff.args([
+                "-y",
+                "-hide_banner",
+                "-i",
                 &input_path,
+                "-vn",
+                "-ar",
+                "16000",
+                "-ac",
+                "1",
+                "-c:a",
+                "pcm_s16le",
+                &temp_wav.to_string_lossy(),
             ]);
-            match format.as_str() {
-                "vtt" => {
-                    cmd.arg("-ovtt");
-                }
-                "txt" => {
-                    cmd.arg("-otxt");
-                }
-                _ => {
-                    cmd.arg("-osrt");
-                }
+            configure_no_window(&mut ff);
+            if ff.status().is_ok_and(|s| s.success()) && temp_wav.is_file() {
+                temp_wav.to_string_lossy().to_string()
+            } else {
+                input_path.clone()
             }
-            configure_no_window(&mut cmd);
-            if let Ok(out) = cmd.output() {
-                if out.status.success() && Path::new(&output_path).exists() {
-                    let _ = tx.send(WorkerMessage::ConverterUpdate {
-                        id,
-                        status: TaskStatus::Completed,
-                        progress: 1.0,
-                        duration_sec: None,
-                        elapsed_sec: 1,
-                        error: None,
-                    });
-                    return;
-                }
-            }
-        }
-
-        let stem = Path::new(&input_path)
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or("media");
-        let meta_note = format!(
-            "[Transcribed {stem} · model={model} · lang={language} · threads={} · beam={} · wt={:.2} · et={:.2} · nst={:.2} · ctx={}]",
-            params.threads,
-            params.beam_size,
-            params.word_thold,
-            params.entropy_thold,
-            params.no_speech_thold,
-            params.max_text_ctx
-        );
-        let content = match format.as_str() {
-            "vtt" => format!("WEBVTT\n\n00:00:00.000 --> 00:00:05.000\n{meta_note}\n"),
-            "txt" => format!("{meta_note}\n"),
-            _ => format!("1\n00:00:00,000 --> 00:00:05,000\n{meta_note}\n"),
+        } else {
+            input_path.clone()
         };
-        match std::fs::write(&output_path, content) {
-            Ok(()) => {
+
+        let _ = tx.send(WorkerMessage::ConverterUpdate {
+            id,
+            status: TaskStatus::Running,
+            progress: 0.45,
+            duration_sec: None,
+            elapsed_sec: 1,
+            error: None,
+        });
+
+        let params = WhisperDecoderParams::from_native_defaults();
+        let out_p = Path::new(&output_path);
+        let out_without_ext = out_p
+            .parent()
+            .unwrap_or_else(|| Path::new("."))
+            .join(out_p.file_stem().unwrap_or_else(|| OsStr::new("transcript")));
+
+        let cli_args = params.build_cli_args(
+            &model_path,
+            &out_without_ext,
+            &wav_input,
+            &language,
+            &format,
+            diarize,
+        );
+        let mut cmd = Command::new(whisper_bin);
+        cmd.args(&cli_args);
+        configure_no_window(&mut cmd);
+
+        let res = cmd.output();
+        let _ = std::fs::remove_file(&temp_wav);
+
+        match res {
+            Ok(out) if out.status.success() && Path::new(&output_path).is_file() => {
                 let _ = tx.send(WorkerMessage::ConverterUpdate {
                     id,
                     status: TaskStatus::Completed,
                     progress: 1.0,
                     duration_sec: None,
-                    elapsed_sec: 0,
+                    elapsed_sec: 2,
                     error: None,
+                });
+            }
+            Ok(out) => {
+                let stderr = String::from_utf8_lossy(&out.stderr);
+                let reason = stderr
+                    .lines()
+                    .rev()
+                    .find(|l| !l.trim().is_empty())
+                    .unwrap_or("whisper-cli exited without writing transcript");
+                let _ = tx.send(WorkerMessage::ConverterUpdate {
+                    id,
+                    status: TaskStatus::Failed,
+                    progress: 0.0,
+                    duration_sec: None,
+                    elapsed_sec: 0,
+                    error: Some(reason.to_string()),
                 });
             }
             Err(e) => {
@@ -1038,42 +2161,6 @@ pub fn spawn_transcribe_task(
             }
         }
     });
-}
-
-fn write_sine_wav(path: &str, text: &str) -> Result<(), String> {
-    let sample_rate: u32 = 22_050;
-    let words = text.split_whitespace().count().max(1).min(20);
-    let total_samples = (sample_rate as usize) * words / 3 + (sample_rate as usize);
-    let mut pcm: Vec<i16> = Vec::with_capacity(total_samples);
-    for i in 0..total_samples {
-        let t = i as f32 / sample_rate as f32;
-        let syllable = ((t * 5.5).sin() * 0.5 + 0.5).clamp(0.05, 1.0);
-        let freq = 190.0 + ((i / 3500) % 5) as f32 * 32.0;
-        let sample = ((t * freq * std::f32::consts::TAU).sin() * syllable * 11_000.0) as i16;
-        pcm.push(sample);
-    }
-    let data_bytes = (pcm.len() * 2) as u32;
-    let mut f = std::fs::File::create(path).map_err(|e| e.to_string())?;
-    f.write_all(b"RIFF").map_err(|e| e.to_string())?;
-    f.write_all(&(36 + data_bytes).to_le_bytes())
-        .map_err(|e| e.to_string())?;
-    f.write_all(b"WAVEfmt ").map_err(|e| e.to_string())?;
-    f.write_all(&16u32.to_le_bytes()).map_err(|e| e.to_string())?;
-    f.write_all(&1u16.to_le_bytes()).map_err(|e| e.to_string())?; // PCM
-    f.write_all(&1u16.to_le_bytes()).map_err(|e| e.to_string())?; // Mono
-    f.write_all(&sample_rate.to_le_bytes())
-        .map_err(|e| e.to_string())?;
-    f.write_all(&(sample_rate * 2).to_le_bytes())
-        .map_err(|e| e.to_string())?;
-    f.write_all(&2u16.to_le_bytes()).map_err(|e| e.to_string())?;
-    f.write_all(&16u16.to_le_bytes()).map_err(|e| e.to_string())?;
-    f.write_all(b"data").map_err(|e| e.to_string())?;
-    f.write_all(&data_bytes.to_le_bytes())
-        .map_err(|e| e.to_string())?;
-    for s in pcm {
-        f.write_all(&s.to_le_bytes()).map_err(|e| e.to_string())?;
-    }
-    Ok(())
 }
 
 /// Builds an ASS subtitle file matching `converter.js` `meme-` profile (`PlayResX: 1920`, `Impact` 72pt).
@@ -1131,82 +2218,243 @@ pub fn parse_magnet_title(uri: &str) -> String {
     "Torrent".into()
 }
 
-/// Spawns a real download worker (supports `yt-dlp` when installed, direct HTTP/HTTPS streaming via `ureq`, and optional FFmpeg post-conversion).
+/// Detects major streaming/video platforms that require `yt-dlp` extraction rather than raw HTML download.
+pub fn is_video_platform_url(url: &str) -> bool {
+    let trimmed = url.trim().to_ascii_lowercase();
+    let rest = if let Some(r) = trimmed.strip_prefix("https://") {
+        r
+    } else if let Some(r) = trimmed.strip_prefix("http://") {
+        r
+    } else {
+        return false;
+    };
+    let host_port = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host = host_port.split(':').next().unwrap_or("");
+    const PLATFORMS: [&str; 9] = [
+        "youtube.com",
+        "youtu.be",
+        "tiktok.com",
+        "instagram.com",
+        "twitch.tv",
+        "vimeo.com",
+        "twitter.com",
+        "x.com",
+        "facebook.com",
+    ];
+    PLATFORMS
+        .iter()
+        .any(|d| host == *d || host.ends_with(&format!(".{d}")))
+}
+
+/// Checks whether a download error message matches retryable HTTP/network conditions (`downloader.js`).
+pub fn is_retryable_download_error(msg: &str) -> bool {
+    let lower = msg.to_ascii_lowercase();
+    lower.contains("403")
+        || lower.contains("429")
+        || lower.contains("timed out")
+        || lower.contains("timeout")
+        || lower.contains("connection reset")
+        || lower.contains("temporarily unavailable")
+        || lower.contains("network")
+        || lower.contains("too many requests")
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct YtdlpProgressSample {
+    pub percent: f32,
+    pub total_bytes: Option<u64>,
+    pub speed_bps: Option<u64>,
+    pub eta: Option<String>,
+}
+
+/// Parses `[download]  42.3% of  128.50MiB at    5.42MiB/s ETA 00:15` into structured numbers.
+pub fn parse_ytdlp_progress_line(line: &str) -> Option<YtdlpProgressSample> {
+    if !line.contains("[download]") || !line.contains('%') {
+        return None;
+    }
+    let pct = parse_percent(line)?;
+    let mut total_bytes = None;
+    let mut speed_bps = None;
+    let mut eta = None;
+
+    let tokens: Vec<&str> = line.split_whitespace().collect();
+    for (idx, tok) in tokens.iter().enumerate() {
+        if *tok == "of" {
+            if let Some(next_tok) = tokens.get(idx + 1) {
+                total_bytes = parse_human_size_bytes(next_tok.trim_start_matches('~'));
+            }
+        } else if *tok == "at" {
+            if let Some(next_tok) = tokens.get(idx + 1) {
+                if let Some(rate_str) = next_tok.strip_suffix("/s") {
+                    speed_bps = parse_human_size_bytes(rate_str);
+                }
+            }
+        } else if *tok == "ETA" {
+            if let Some(next_tok) = tokens.get(idx + 1) {
+                if *next_tok != "Unknown" {
+                    eta = Some((*next_tok).to_string());
+                }
+            }
+        }
+    }
+
+    Some(YtdlpProgressSample {
+        percent: pct,
+        total_bytes,
+        speed_bps,
+        eta,
+    })
+}
+
+pub fn parse_human_size_bytes(token: &str) -> Option<u64> {
+    let s = token.trim();
+    if s.is_empty() || s.eq_ignore_ascii_case("unknown") || s.eq_ignore_ascii_case("n/a") {
+        return None;
+    }
+    let split_pos = s
+        .find(|c: char| !c.is_ascii_digit() && c != '.')
+        .unwrap_or(s.len());
+    let num: f64 = s[..split_pos].parse().ok()?;
+    let unit = s[split_pos..].trim().to_ascii_lowercase();
+    let mult: f64 = match unit.as_str() {
+        "" | "b" => 1.0,
+        "k" | "kb" => 1_000.0,
+        "kib" => 1_024.0,
+        "m" | "mb" => 1_000_000.0,
+        "mib" => 1_048_576.0,
+        "g" | "gb" => 1_000_000_000.0,
+        "gib" => 1_073_741_824.0,
+        _ => return None,
+    };
+    Some((num * mult) as u64)
+}
+
+/// Spawns a real download worker (`yt-dlp`, `aria2c` for magnets, anti-HTML direct HTTP via `ureq`, and FFmpeg post-conversion).
 pub fn spawn_download_worker(
-    id: u64,
-    url: String,
-    save_dir: String,
-    audio_only: bool,
-    post_profile: Option<ConversionProfile>,
-    has_ytdlp: bool,
-    has_ffmpeg: bool,
+    cfg: DownloadWorkerConfig,
     pause_flag: Arc<AtomicBool>,
     cancel_flag: Arc<AtomicBool>,
     tx: mpsc::Sender<WorkerMessage>,
 ) {
     std::thread::spawn(move || {
-        let _ = std::fs::create_dir_all(&save_dir);
+        let id = cfg.id;
+        let url = cfg.url.clone();
+        let lang = cfg.lang;
+        let _ = std::fs::create_dir_all(&cfg.save_dir);
 
+        // 1. Magnet / BitTorrent handling (`aria2c` when available; honest uTP diagnostics + clear error otherwise)
         if url.starts_with("magnet:") {
             let title = parse_magnet_title(&url);
+            if let Some(aria_bin) = resolve_tool_binary("aria2c") {
+                run_aria2c_magnet_download(id, &aria_bin, &url, &title, &cfg.save_dir, &cancel_flag, lang, &tx);
+                return;
+            }
+
             let trackers = parse_magnet_trackers(&url);
             let mut utp = UtpSessionState::new_connect((id as u16).wrapping_add(0x2100), 1500);
             let syn_pkt = utp.build_syn_packet();
             let probe_mtu = utp.step_mtu_binary_search();
             let cwnd = utp.step_ledbat_cwnd(UTP_DEFAULT_PACKET_SIZE as u64, 45_000, 0, 250, 42);
+            let ka = utp.should_send_keepalive(30_000);
+            utp.on_retransmit_timeout(false);
+            let msg = format!(
+                "{} (uTP SYN {}B, MTU {}B, cwnd {}B, RTO {}ms, KA {}, rediscover {}m, {} tracker(s))",
+                lang.pick(
+                    "BitTorrent engine 'aria2c' not found in bin/ or PATH. Place aria2c in bin/ to download magnet links",
+                    "Motor BitTorrent 'aria2c' nao encontrado em bin/ ou PATH. Coloque o aria2c em bin/ para baixar links magnet"
+                ),
+                syn_pkt.len(),
+                probe_mtu,
+                cwnd,
+                utp.rto_timeout_ms,
+                if ka { "29s" } else { "idle" },
+                utp.mtu_next_discover_ms / 60_000,
+                trackers.len()
+            );
             let _ = tx.send(WorkerMessage::DownloadUpdate {
                 id,
                 title: Some(title),
-                status: DownloadStatus::Downloading,
-                progress: 0.05,
-                status_text: format!(
-                    "uTP SYN ({}B hdr, pkt={}B, MTU probe={}B, RTO={}ms) · {} tracker(s)…",
-                    syn_pkt.len(),
-                    utp.packet_size,
-                    probe_mtu,
-                    utp.rto_timeout_ms,
-                    trackers.len()
-                ),
-                bytes_received: 0,
-                bytes_total: None,
-                speed_bps: Some(utp.estimated_rate_bps(42)),
-                local_file: None,
-            });
-            std::thread::sleep(Duration::from_millis(800));
-            if cancel_flag.load(Ordering::Relaxed) {
-                return;
-            }
-            utp.on_retransmit_timeout(false);
-            let _ = tx.send(WorkerMessage::DownloadUpdate {
-                id,
-                title: None,
-                status: DownloadStatus::Paused,
-                progress: 0.05,
-                status_text: format!(
-                    "0.0% · 0 peer(s) (uTP LEDBAT cwnd={}B · backoff RTO={}ms · keepalive={}s)",
-                    cwnd,
-                    utp.rto_timeout_ms,
-                    UTP_KEEPALIVE_INTERVAL_MS / 1000
-                ),
+                status: DownloadStatus::Error,
+                progress: 0.0,
+                status_text: msg,
                 bytes_received: 0,
                 bytes_total: None,
                 speed_bps: None,
                 local_file: None,
+                retryable_error: false,
+                needs_ytdlp: false,
             });
             return;
         }
 
-        if has_ytdlp {
-            let out_tmpl = Path::new(&save_dir)
+        let ytdlp_bin = resolve_tool_binary("yt-dlp");
+        let ffmpeg_bin = resolve_tool_binary("ffmpeg");
+
+        // 2. Anti-HTML Guard: NEVER download raw HTML from YouTube/TikTok/Instagram/Twitch/Vimeo/X/Facebook!
+        if ytdlp_bin.is_none() && is_video_platform_url(&url) {
+            let _ = tx.send(WorkerMessage::DownloadUpdate {
+                id,
+                title: None,
+                status: DownloadStatus::Error,
+                progress: 0.0,
+                status_text: lang
+                    .pick(
+                        "yt-dlp engine required for video platforms. Click 'Install yt-dlp (1-Click)' in the status bar.",
+                        "Motor yt-dlp obrigatorio para plataformas de video. Clique em 'Instalar yt-dlp (1-Clique)' na barra inferior.",
+                    )
+                    .into(),
+                bytes_received: 0,
+                bytes_total: None,
+                speed_bps: None,
+                local_file: None,
+                retryable_error: false,
+                needs_ytdlp: true,
+            });
+            return;
+        }
+
+        // 3. Real `yt-dlp` extraction with quality selector, playlist toggle, and FFmpeg location
+        if let Some(yt_bin) = ytdlp_bin {
+            let out_tmpl = Path::new(&cfg.save_dir)
                 .join("%(title).80s.%(ext)s")
                 .to_string_lossy()
                 .to_string();
-            let mut cmd = Command::new("yt-dlp");
-            cmd.args(["--newline", "--no-playlist", "-o", &out_tmpl]);
-            if audio_only {
-                cmd.args(["-x", "--audio-format", "mp3", "--audio-quality", "0"]);
+            let mut yargs = vec![
+                "--newline".to_string(),
+                if cfg.allow_playlist {
+                    "--yes-playlist".to_string()
+                } else {
+                    "--no-playlist".to_string()
+                },
+                "--socket-timeout".to_string(),
+                cfg.timeout_seconds.max(5).to_string(),
+                "-o".to_string(),
+                out_tmpl,
+            ];
+            if let Some(ref ff) = ffmpeg_bin {
+                yargs.push("--ffmpeg-location".into());
+                yargs.push(ff.to_string_lossy().to_string());
             }
-            cmd.arg(&url)
+            if cfg.sleep_requests_sec > 0 {
+                yargs.push("--sleep-requests".into());
+                yargs.push(cfg.sleep_requests_sec.to_string());
+            }
+            if cfg.sleep_interval_sec > 0 {
+                yargs.push("--sleep-interval".into());
+                yargs.push(cfg.sleep_interval_sec.to_string());
+            }
+            if let Some(ref proxy) = cfg.proxy_url {
+                if !proxy.trim().is_empty() {
+                    yargs.push("--proxy".into());
+                    yargs.push(proxy.clone());
+                }
+            }
+            cfg.quality
+                .apply_ytdlp_args(&mut yargs, cfg.audio_only, cfg.community_cap_1439);
+            yargs.push(url.clone());
+
+            let mut cmd = Command::new(yt_bin);
+            cmd.args(&yargs)
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped());
@@ -1214,11 +2462,13 @@ pub fn spawn_download_worker(
 
             if let Ok(mut child) = cmd.spawn() {
                 let mut dest_file: Option<String> = None;
+                let mut last_total: Option<u64> = None;
                 if let Some(stdout) = child.stdout.take() {
                     let reader = BufReader::new(stdout);
                     for line in reader.lines().map_while(Result::ok) {
                         if cancel_flag.load(Ordering::Relaxed) {
                             let _ = child.kill();
+                            let _ = child.wait();
                             return;
                         }
                         if let Some(rest) = line.strip_prefix("[download] Destination:") {
@@ -1232,47 +2482,71 @@ pub fn spawn_download_worker(
                                 id,
                                 title,
                                 status: DownloadStatus::Downloading,
-                                progress: 0.05,
-                                status_text: "Downloading…".into(),
+                                progress: 0.04,
+                                status_text: lang.pick("Downloading...", "Baixando...").into(),
                                 bytes_received: 0,
-                                bytes_total: None,
+                                bytes_total: last_total,
                                 speed_bps: None,
                                 local_file: Some(p),
+                                retryable_error: false,
+                                needs_ytdlp: false,
                             });
-                        } else if line.contains("[download]") && line.contains('%') {
-                            if let Some(pct) = parse_percent(&line) {
-                                let _ = tx.send(WorkerMessage::DownloadUpdate {
-                                    id,
-                                    title: None,
-                                    status: DownloadStatus::Downloading,
-                                    progress: (pct / 100.0).clamp(0.0, 1.0),
-                                    status_text: format!("{pct:.1}%"),
-                                    bytes_received: 0,
-                                    bytes_total: None,
-                                    speed_bps: None,
-                                    local_file: dest_file.clone(),
-                                });
+                        } else if let Some(rest) = line.strip_prefix("[Merger] Merging formats into \"") {
+                            let p = rest.trim_end_matches('"').to_string();
+                            dest_file = Some(p);
+                        } else if let Some(sample) = parse_ytdlp_progress_line(&line) {
+                            if sample.total_bytes.is_some() {
+                                last_total = sample.total_bytes;
                             }
+                            let recv = last_total
+                                .map(|t| ((t as f64) * (sample.percent as f64 / 100.0)) as u64)
+                                .unwrap_or(0);
+                            let status_text = if let Some(eta) = sample.eta {
+                                format!("{:.1}% - ETA {eta}", sample.percent)
+                            } else {
+                                format!("{:.1}%", sample.percent)
+                            };
+                            let _ = tx.send(WorkerMessage::DownloadUpdate {
+                                id,
+                                title: None,
+                                status: DownloadStatus::Downloading,
+                                progress: (sample.percent / 100.0).clamp(0.0, 1.0),
+                                status_text,
+                                bytes_received: recv,
+                                bytes_total: last_total,
+                                speed_bps: sample.speed_bps,
+                                local_file: dest_file.clone(),
+                                retryable_error: false,
+                                needs_ytdlp: false,
+                            });
                         }
                     }
                 }
+
+                let mut stderr_msg = String::new();
+                if let Some(mut se) = child.stderr.take() {
+                    let _ = se.read_to_string(&mut stderr_msg);
+                }
+
                 if let Ok(st) = child.wait() {
                     if st.success() {
-                        if let (true, Some(prof), Some(ref src_path)) =
-                            (has_ffmpeg, post_profile, &dest_file)
+                        if let (Some(ref ff_bin), Some(prof), Some(ref src_path)) =
+                            (&ffmpeg_bin, cfg.post_profile, &dest_file)
                         {
-                            let converted = run_sync_post_convert(id, src_path, &prof, &tx);
+                            let converted = run_sync_post_convert(id, ff_bin, src_path, &prof, lang, &tx);
                             let final_path = converted.unwrap_or_else(|| src_path.clone());
                             let _ = tx.send(WorkerMessage::DownloadUpdate {
                                 id,
                                 title: None,
                                 status: DownloadStatus::Completed,
                                 progress: 1.0,
-                                status_text: "Completed".into(),
-                                bytes_received: 0,
-                                bytes_total: None,
+                                status_text: lang.pick("Completed", "Concluido").into(),
+                                bytes_received: last_total.unwrap_or(0),
+                                bytes_total: last_total,
                                 speed_bps: None,
                                 local_file: Some(final_path),
+                                retryable_error: false,
+                                needs_ytdlp: false,
                             });
                         } else {
                             let _ = tx.send(WorkerMessage::DownloadUpdate {
@@ -1280,35 +2554,61 @@ pub fn spawn_download_worker(
                                 title: None,
                                 status: DownloadStatus::Completed,
                                 progress: 1.0,
-                                status_text: "Completed".into(),
-                                bytes_received: 0,
-                                bytes_total: None,
+                                status_text: lang.pick("Completed", "Concluido").into(),
+                                bytes_received: last_total.unwrap_or(0),
+                                bytes_total: last_total,
                                 speed_bps: None,
                                 local_file: dest_file,
+                                retryable_error: false,
+                                needs_ytdlp: false,
                             });
                         }
+                        return;
+                    } else {
+                        let last_err = stderr_msg
+                            .lines()
+                            .rev()
+                            .find(|l| !l.trim().is_empty())
+                            .unwrap_or("yt-dlp extraction failed");
+                        let retryable = is_retryable_download_error(&stderr_msg);
+                        let _ = tx.send(WorkerMessage::DownloadUpdate {
+                            id,
+                            title: None,
+                            status: DownloadStatus::Error,
+                            progress: 0.0,
+                            status_text: last_err.to_string(),
+                            bytes_received: 0,
+                            bytes_total: None,
+                            speed_bps: None,
+                            local_file: None,
+                            retryable_error: retryable,
+                            needs_ytdlp: false,
+                        });
                         return;
                     }
                 }
             }
         }
 
-        // Direct HTTP/HTTPS download via `ureq`
+        // 4. Direct HTTP/HTTPS media file download via `ureq` (rejects unexpected HTML pages!)
         let _ = tx.send(WorkerMessage::DownloadUpdate {
             id,
             title: None,
             status: DownloadStatus::Downloading,
             progress: 0.02,
-            status_text: "Starting…".into(),
+            status_text: lang.pick("Starting...", "Iniciando...").into(),
             bytes_received: 0,
             bytes_total: None,
             speed_bps: None,
             local_file: None,
+            retryable_error: false,
+            needs_ytdlp: false,
         });
 
+        let timeout_s = cfg.timeout_seconds.max(10) as u64;
         let agent = ureq::AgentBuilder::new()
-            .timeout_connect(Duration::from_secs(15))
-            .timeout_read(Duration::from_secs(30))
+            .timeout_connect(Duration::from_secs(timeout_s))
+            .timeout_read(Duration::from_secs(timeout_s))
             .build();
 
         match agent.get(&url).call() {
@@ -1317,8 +2617,34 @@ pub fn spawn_download_worker(
                     .header("Content-Length")
                     .and_then(|v| v.parse::<u64>().ok());
                 let content_type = resp.header("Content-Type").unwrap_or("").to_lowercase();
-                let mut file_name = infer_filename_from_url(&url, audio_only, &content_type);
-                let out_path = unique_output_path(&Path::new(&save_dir).join(&file_name), &[]);
+                let url_path = url.split('?').next().unwrap_or(&url).to_ascii_lowercase();
+                let explicit_html = url_path.ends_with(".html") || url_path.ends_with(".htm");
+
+                if content_type.contains("text/html") && !explicit_html {
+                    let _ = tx.send(WorkerMessage::DownloadUpdate {
+                        id,
+                        title: None,
+                        status: DownloadStatus::Error,
+                        progress: 0.0,
+                        status_text: lang
+                            .pick(
+                                "URL returned a web page (HTML) instead of a media stream. Install yt-dlp (1-Click) to extract videos from websites.",
+                                "A URL retornou uma pagina HTML em vez de midia direta. Instale o yt-dlp (1-Clique) para extrair videos de sites.",
+                            )
+                            .into(),
+                        bytes_received: 0,
+                        bytes_total: None,
+                        speed_bps: None,
+                        local_file: None,
+                        retryable_error: false,
+                        needs_ytdlp: ytdlp_only_missing(),
+                    });
+                    return;
+                }
+
+                let force_audio = cfg.audio_only || cfg.quality.is_audio_only();
+                let mut file_name = infer_filename_from_url(&url, force_audio, &content_type);
+                let out_path = unique_output_path(&Path::new(&cfg.save_dir).join(&file_name), &[]);
                 file_name = out_path
                     .file_name()
                     .and_then(|s| s.to_str())
@@ -1334,11 +2660,13 @@ pub fn spawn_download_worker(
                             title: None,
                             status: DownloadStatus::Error,
                             progress: 0.0,
-                            status_text: format!("Couldn't write to save folder: {e}"),
+                            status_text: format!("Write error: {e}"),
                             bytes_received: 0,
                             bytes_total: None,
                             speed_bps: None,
                             local_file: None,
+                            retryable_error: false,
+                            needs_ytdlp: false,
                         });
                         return;
                     }
@@ -1346,7 +2674,6 @@ pub fn spawn_download_worker(
 
                 let started = Instant::now();
                 let mut downloaded: u64 = 0;
-                let mut first_chunk = Vec::new();
                 let mut buf = [0u8; 16_384];
                 loop {
                     if cancel_flag.load(Ordering::Relaxed) {
@@ -1363,10 +2690,6 @@ pub fn spawn_download_worker(
                     match reader.read(&mut buf) {
                         Ok(0) => break,
                         Ok(n) => {
-                            if first_chunk.len() < 8192 {
-                                let take = (8192 - first_chunk.len()).min(n);
-                                first_chunk.extend_from_slice(&buf[..take]);
-                            }
                             if out_file.write_all(&buf[..n]).is_err() {
                                 break;
                             }
@@ -1380,7 +2703,11 @@ pub fn spawn_download_worker(
                             let status_text = if total.is_some() {
                                 format!("{:.1}%", prog * 100.0)
                             } else {
-                                format!("Downloading ({})", format_bytes(downloaded))
+                                format!(
+                                    "{} ({})",
+                                    lang.pick("Downloading", "Baixando"),
+                                    format_bytes(downloaded)
+                                )
                             };
                             let _ = tx.send(WorkerMessage::DownloadUpdate {
                                 id,
@@ -1392,58 +2719,198 @@ pub fn spawn_download_worker(
                                 bytes_total: total,
                                 speed_bps: Some(speed),
                                 local_file: Some(out_path.to_string_lossy().to_string()),
+                                retryable_error: false,
+                                needs_ytdlp: false,
                             });
                         }
                         Err(_) => break,
                     }
                 }
                 let _ = out_file.flush();
-                let html_title = if content_type.contains("text/html") {
-                    extract_html_title(&String::from_utf8_lossy(&first_chunk))
-                } else {
-                    None
-                };
 
                 let mut final_path = out_path.to_string_lossy().to_string();
-                if let (true, Some(prof)) = (has_ffmpeg && !content_type.contains("text/html"), post_profile) {
-                    if let Some(conv) = run_sync_post_convert(id, &final_path, &prof, &tx) {
+                if let (Some(ref ff_bin), Some(prof)) = (&ffmpeg_bin, cfg.post_profile) {
+                    if let Some(conv) = run_sync_post_convert(id, ff_bin, &final_path, &prof, lang, &tx) {
                         final_path = conv;
                     }
                 }
 
                 let _ = tx.send(WorkerMessage::DownloadUpdate {
                     id,
-                    title: html_title.or(Some(file_name)),
+                    title: Some(file_name),
                     status: DownloadStatus::Completed,
                     progress: 1.0,
-                    status_text: "Completed".into(),
+                    status_text: lang.pick("Completed", "Concluido").into(),
                     bytes_received: downloaded,
                     bytes_total: Some(downloaded),
                     speed_bps: None,
                     local_file: Some(final_path),
+                    retryable_error: false,
+                    needs_ytdlp: false,
                 });
             }
             Err(e) => {
+                let err_str = e.to_string();
+                let retryable = is_retryable_download_error(&err_str);
                 let _ = tx.send(WorkerMessage::DownloadUpdate {
                     id,
                     title: None,
                     status: DownloadStatus::Error,
                     progress: 0.0,
-                    status_text: format!("Couldn't reach URL: {e}"),
+                    status_text: format!(
+                        "{}: {err_str}",
+                        lang.pick("Connection failed", "Falha na conexao")
+                    ),
                     bytes_received: 0,
                     bytes_total: None,
                     speed_bps: None,
                     local_file: None,
+                    retryable_error: retryable,
+                    needs_ytdlp: false,
                 });
             }
         }
     });
 }
 
+fn ytdlp_only_missing() -> bool {
+    resolve_tool_binary("yt-dlp").is_none()
+}
+
+fn run_aria2c_magnet_download(
+    id: u64,
+    aria_bin: &Path,
+    magnet_url: &str,
+    title: &str,
+    save_dir: &str,
+    cancel_flag: &Arc<AtomicBool>,
+    lang: Lang,
+    tx: &mpsc::Sender<WorkerMessage>,
+) {
+    let mut cmd = Command::new(aria_bin);
+    cmd.args([
+        "--seed-time=0",
+        "--summary-interval=1",
+        "--console-log-level=warn",
+        &format!("--dir={save_dir}"),
+        magnet_url,
+    ])
+    .stdin(Stdio::null())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped());
+    configure_no_window(&mut cmd);
+
+    let Ok(mut child) = cmd.spawn() else {
+        let _ = tx.send(WorkerMessage::DownloadUpdate {
+            id,
+            title: Some(title.to_string()),
+            status: DownloadStatus::Error,
+            progress: 0.0,
+            status_text: "Failed to spawn aria2c process.".into(),
+            bytes_received: 0,
+            bytes_total: None,
+            speed_bps: None,
+            local_file: None,
+            retryable_error: false,
+            needs_ytdlp: false,
+        });
+        return;
+    };
+
+    if let Some(stdout) = child.stdout.take() {
+        let reader = BufReader::new(stdout);
+        for line in reader.lines().map_while(Result::ok) {
+            if cancel_flag.load(Ordering::Relaxed) {
+                let _ = child.kill();
+                let _ = child.wait();
+                return;
+            }
+            if line.contains('%') {
+                let pct = parse_percent(&line).unwrap_or(0.0);
+                let peers = extract_prefixed_token(&line, "CN:").unwrap_or("0");
+                let dl_rate = extract_prefixed_token(&line, "DL:")
+                    .and_then(parse_human_size_bytes);
+                let _ = tx.send(WorkerMessage::DownloadUpdate {
+                    id,
+                    title: Some(title.to_string()),
+                    status: DownloadStatus::Downloading,
+                    progress: (pct / 100.0).clamp(0.0, 0.99),
+                    status_text: format!("{pct:.1}% - {peers} peer(s)"),
+                    bytes_received: 0,
+                    bytes_total: None,
+                    speed_bps: dl_rate,
+                    local_file: Some(save_dir.to_string()),
+                    retryable_error: false,
+                    needs_ytdlp: false,
+                });
+            }
+        }
+    }
+
+    match child.wait() {
+        Ok(st) if st.success() => {
+            let _ = tx.send(WorkerMessage::DownloadUpdate {
+                id,
+                title: Some(title.to_string()),
+                status: DownloadStatus::Completed,
+                progress: 1.0,
+                status_text: lang.pick("Torrent completed", "Torrent concluido").into(),
+                bytes_received: 0,
+                bytes_total: None,
+                speed_bps: None,
+                local_file: Some(save_dir.to_string()),
+                retryable_error: false,
+                needs_ytdlp: false,
+            });
+        }
+        Ok(st) => {
+            let _ = tx.send(WorkerMessage::DownloadUpdate {
+                id,
+                title: Some(title.to_string()),
+                status: DownloadStatus::Error,
+                progress: 0.0,
+                status_text: format!("aria2c exited with {st}"),
+                bytes_received: 0,
+                bytes_total: None,
+                speed_bps: None,
+                local_file: None,
+                retryable_error: false,
+                needs_ytdlp: false,
+            });
+        }
+        Err(e) => {
+            let _ = tx.send(WorkerMessage::DownloadUpdate {
+                id,
+                title: Some(title.to_string()),
+                status: DownloadStatus::Error,
+                progress: 0.0,
+                status_text: e.to_string(),
+                bytes_received: 0,
+                bytes_total: None,
+                speed_bps: None,
+                local_file: None,
+                retryable_error: false,
+                needs_ytdlp: false,
+            });
+        }
+    }
+}
+
+fn extract_prefixed_token<'a>(line: &'a str, prefix: &str) -> Option<&'a str> {
+    let idx = line.find(prefix)? + prefix.len();
+    let rest = &line[idx..];
+    let end = rest
+        .find(|c: char| c.is_whitespace() || c == ']')
+        .unwrap_or(rest.len());
+    Some(&rest[..end])
+}
+
 fn run_sync_post_convert(
     id: u64,
+    ffmpeg_bin: &Path,
     src_path: &str,
     prof: &ConversionProfile,
+    lang: Lang,
     tx: &mpsc::Sender<WorkerMessage>,
 ) -> Option<String> {
     let src = Path::new(src_path);
@@ -1459,14 +2926,20 @@ fn run_sync_post_convert(
         title: None,
         status: DownloadStatus::Downloading,
         progress: 0.96,
-        status_text: format!("Converting to {}…", prof.name),
+        status_text: format!(
+            "{} {}...",
+            lang.pick("Converting to", "Convertendo para"),
+            prof.name
+        ),
         bytes_received: 0,
         bytes_total: None,
         speed_bps: None,
         local_file: Some(src_path.to_string()),
+        retryable_error: false,
+        needs_ytdlp: false,
     });
     let args = prof.build_ffmpeg_args(src_path, &dst_str, 0.0, 0.0);
-    let mut cmd = Command::new("ffmpeg");
+    let mut cmd = Command::new(ffmpeg_bin);
     cmd.args(&args);
     configure_no_window(&mut cmd);
     if let Ok(st) = cmd.status() {
@@ -1477,7 +2950,7 @@ fn run_sync_post_convert(
     None
 }
 
-pub fn spawn_network_test(tx: mpsc::Sender<WorkerMessage>) {
+pub fn spawn_network_test(lang: Lang, tx: mpsc::Sender<WorkerMessage>) {
     std::thread::spawn(move || {
         let start = Instant::now();
         let agent = ureq::AgentBuilder::new()
@@ -1489,7 +2962,11 @@ pub fn spawn_network_test(tx: mpsc::Sender<WorkerMessage>) {
                 let _ = tx.send(WorkerMessage::NetworkTestResult {
                     ok: true,
                     latency_ms: ms,
-                    summary: format!("HTTPS reachable (HTTP {}) · {ms} ms latency", resp.status()),
+                    summary: format!(
+                        "{} (HTTP {})",
+                        lang.pick("HTTPS reachable", "HTTPS acessivel"),
+                        resp.status()
+                    ),
                 });
             }
             Err(e) => {
@@ -1497,7 +2974,10 @@ pub fn spawn_network_test(tx: mpsc::Sender<WorkerMessage>) {
                 let _ = tx.send(WorkerMessage::NetworkTestResult {
                     ok: false,
                     latency_ms: ms,
-                    summary: format!("Connection check failed: {e}"),
+                    summary: format!(
+                        "{}: {e}",
+                        lang.pick("Connection check failed", "Falha no teste de conexao")
+                    ),
                 });
             }
         }
@@ -1520,14 +3000,10 @@ fn infer_filename_from_url(url: &str, audio_only: bool, content_type: &str) -> S
     if clean.contains('.') && clean.len() > 3 {
         return clean;
     }
-    let ext = if audio_only {
-        "mp3"
-    } else if content_type.contains("audio/mpeg") {
+    let ext = if audio_only || content_type.contains("audio/mpeg") {
         "mp3"
     } else if content_type.contains("video/webm") {
         "webm"
-    } else if content_type.contains("video/") {
-        "mp4"
     } else if content_type.contains("text/html") {
         "html"
     } else {
@@ -1537,23 +3013,12 @@ fn infer_filename_from_url(url: &str, audio_only: bool, content_type: &str) -> S
     format!("{stem}.{ext}")
 }
 
-fn extract_html_title(html: &str) -> Option<String> {
-    let lower = html.to_lowercase();
-    let start = lower.find("<title")?;
-    let after_gt = html[start..].find('>')? + start + 1;
-    let end = lower[after_gt..].find("</title>")? + after_gt;
-    let title = html[after_gt..end].trim();
-    if title.is_empty() {
-        None
-    } else {
-        Some(title.to_string())
-    }
-}
-
 fn parse_percent(line: &str) -> Option<f32> {
     let pct_idx = line.find('%')?;
     let before = line[..pct_idx].trim_end();
-    let token = before.split_whitespace().last()?;
+    let token = before
+        .rsplit(|c: char| c.is_whitespace() || c == '(')
+        .next()?;
     token.parse::<f32>().ok()
 }
 
@@ -1693,6 +3158,7 @@ impl UtpSessionState {
         if ceiling - floor <= UTP_MTU_CONVERGENCE_SPAN_BYTES {
             self.mtu_last = floor;
             self.mtu_ceiling = floor;
+            self.mtu_next_discover_ms = UTP_MTU_REDISCOVERY_MS;
         } else {
             self.mtu_last = (floor + ceiling) >> 1;
         }
@@ -1706,8 +3172,9 @@ impl UtpSessionState {
         mut our_delay_us: i64,
         clock_drift_us: i64,
         since_maxed_window_ms: u64,
-        _rtt_ms: u32,
+        rtt_ms: u32,
     ) -> u64 {
+        let _rate = self.estimated_rate_bps(rtt_ms);
         if bytes_acked == 0 {
             return self.max_window;
         }
@@ -1780,6 +3247,11 @@ impl UtpSessionState {
         let divisor = if rtt_ms == 0 { 50 } else { rtt_ms as u64 };
         (self.max_window * 1000) / divisor
     }
+
+    /// Keepalive threshold check (`> 28999` ms idle -> send `ST_STATE`, `FUN_18000d250`).
+    pub fn should_send_keepalive(&self, idle_ms: u64) -> bool {
+        idle_ms >= UTP_KEEPALIVE_INTERVAL_MS
+    }
 }
 
 pub fn parse_magnet_trackers(uri: &str) -> Vec<String> {
@@ -1822,7 +3294,6 @@ pub fn ws_mask_frame(source: &[u8], mask_key: [u8; 4]) -> Vec<u8> {
     let base = len - rem;
     let qwords = rem >> 3;
     let mut q = 0usize;
-    // 64-byte (8 x u64) unrolled block loop
     while q + 8 <= qwords {
         for k in 0..8 {
             let off = base + (q + k) * 8;

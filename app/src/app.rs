@@ -1,11 +1,12 @@
 use crate::backend::{
-    self, ActiveRecording, RuntimeToolInfo, WorkerMessage,
+    self, ActiveRecording, DownloadWorkerConfig, RuntimeToolInfo, WorkerMessage,
 };
+use crate::i18n::Lang;
 use crate::icons::{self, Icon};
 use crate::models::{
     builtin_profiles, AppModule, AppSettings, ConversionProfile, ConverterTask, ConverterTool,
-    DownloadFilter, DownloadItem, DownloadStatus, LibraryItem, LinkHistoryEntry, ModalKind,
-    ScheduledDownload, SettingsTab, TaskStatus,
+    DownloadFilter, DownloadItem, DownloadQuality, DownloadStatus, LibraryItem, LinkHistoryEntry,
+    ModalKind, ScheduledDownload, SettingsTab, TaskStatus,
 };
 use crate::theme::{self, AccentTheme, Palette};
 use egui::{Color32, CornerRadius, Margin, Pos2, Rect, Sense, Stroke, Vec2};
@@ -40,8 +41,14 @@ pub struct MediaCatcherApp {
     pub profiles: Vec<ConversionProfile>,
     pub settings_tab: SettingsTab,
 
-    // Runtime tools & background channels
+    // Runtime tools, 1-click installers & background channels
     pub runtime_tools: RuntimeToolInfo,
+    pub ytdlp_installing: bool,
+    pub ytdlp_install_progress: f32,
+    pub ytdlp_install_status: String,
+    pub whisper_downloading_model: Option<String>,
+    pub whisper_download_progress: f32,
+    pub whisper_download_status: String,
     pub worker_tx: mpsc::Sender<WorkerMessage>,
     pub worker_rx: mpsc::Receiver<WorkerMessage>,
     pub next_id: u64,
@@ -109,6 +116,7 @@ pub struct MediaCatcherApp {
     pub conv_trans_lang: String,
     pub conv_tts_text: String,
     pub conv_tts_voice: String,
+    pub conv_tts_format: String, // "wav" | "mp3"
     pub conv_tts_speaker: u32,
 
     // Screen Recorder, Audio Capture & Device Capture state
@@ -140,12 +148,14 @@ pub struct MediaCatcherApp {
     // Diagnostics & network test
     pub net_test_status: String,
     pub net_test_running: bool,
+    pub allow_immediate_close: bool,
 }
 
 impl MediaCatcherApp {
     pub fn new(cc: &eframe::CreationContext<'_>, screenshot_target: Option<PathBuf>) -> Self {
         let settings = if screenshot_target.is_some() {
             let mut s = AppSettings::default();
+            s.language = "en".into();
             s.default_save_path = "~/Videos/MediaCatcher".into();
             s.my_library_path = "~/Videos/MediaCatcher".into();
             s
@@ -159,16 +169,19 @@ impl MediaCatcherApp {
         let (worker_tx, worker_rx) = mpsc::channel();
         let runtime_tools = if screenshot_target.is_some() {
             RuntimeToolInfo {
-                ffmpeg_path: Some("ffmpeg".into()),
+                ffmpeg_path: Some(PathBuf::from("ffmpeg")),
                 ffmpeg_version: "ffmpeg".into(),
+                ffprobe_path: None,
                 ytdlp_path: None,
                 ytdlp_version: String::new(),
                 whisper_path: None,
                 whisper_version: String::new(),
+                aria2c_path: None,
+                aria2c_version: String::new(),
             }
         } else {
             let tools = backend::probe_runtime_tools();
-            backend::spawn_device_enumeration(worker_tx.clone(), tools.ffmpeg_path.is_some());
+            backend::spawn_device_enumeration(worker_tx.clone(), tools.ffmpeg_path.clone());
             tools
         };
 
@@ -204,6 +217,8 @@ impl MediaCatcherApp {
             backend::scan_recent_recordings(&settings.my_library_path, "device-")
         };
 
+        let lang = Lang::from_code(&settings.language);
+
         Self {
             screenshot_target,
             frame_count: 0,
@@ -222,6 +237,12 @@ impl MediaCatcherApp {
             settings_tab: SettingsTab::General,
 
             runtime_tools,
+            ytdlp_installing: false,
+            ytdlp_install_progress: 0.0,
+            ytdlp_install_status: String::new(),
+            whisper_downloading_model: None,
+            whisper_download_progress: 0.0,
+            whisper_download_status: String::new(),
             worker_tx,
             worker_rx,
             next_id: 1,
@@ -281,15 +302,13 @@ impl MediaCatcherApp {
             conv_trans_format: "srt".into(),
             conv_trans_lang: "auto".into(),
             conv_tts_text: "Welcome to Media Catcher Studio narration synthesis.".into(),
-            conv_tts_voice: "en_US · Lessac (Medium)".into(),
+            conv_tts_voice: "en_US - Default Voice (Female)".into(),
+            conv_tts_format: "wav".into(),
             conv_tts_speaker: 0,
 
             active_recording: None,
-            video_devices: vec!["Default HD Camera".into()],
-            audio_devices: vec![
-                "System audio (loopback)".into(),
-                "Default Microphone".into(),
-            ],
+            video_devices: Vec::new(),
+            audio_devices: Vec::new(),
             sr_mode: "full".into(),
             sr_area_x: 100,
             sr_area_y: 100,
@@ -297,24 +316,54 @@ impl MediaCatcherApp {
             sr_area_h: 720,
             sr_quality: "high".into(),
             sr_fps: 30,
-            sr_audio_source: "system".into(),
+            sr_audio_source: "none".into(),
             sr_auto_stop: false,
             sr_auto_stop_minutes: 5,
             sr_recent,
 
-            ac_selected_device: "System audio (loopback)".into(),
+            ac_selected_device: String::new(),
             ac_codec: "mp3".into(),
             ac_bitrate: 192,
             ac_recent,
 
-            dc_video_device: "Default HD Camera".into(),
-            dc_audio_device: "Default Microphone".into(),
+            dc_video_device: String::new(),
+            dc_audio_device: String::new(),
             dc_resolution: "1280x720".into(),
             dc_recent,
 
-            net_test_status: "Click Run Test to check HTTPS reachability and latency.".into(),
+            net_test_status: lang
+                .pick(
+                    "Click Run Test to check HTTPS reachability and latency.",
+                    "Clique em Executar Teste para verificar alcance HTTPS e latencia.",
+                )
+                .into(),
             net_test_running: false,
+            allow_immediate_close: false,
         }
+    }
+
+    #[inline]
+    pub fn lang(&self) -> Lang {
+        Lang::from_code(&self.settings.language)
+    }
+
+    pub fn set_lang(&mut self, lang: Lang) {
+        self.settings.language = lang.code().to_string();
+        self.persist_settings();
+    }
+
+    pub fn display_save_path(&self) -> String {
+        backend::sanitize_display_path(
+            &self.settings.default_save_path,
+            self.screenshot_target.is_some(),
+        )
+    }
+
+    pub fn display_library_path(&self) -> String {
+        backend::sanitize_display_path(
+            &self.settings.my_library_path,
+            self.screenshot_target.is_some(),
+        )
     }
 
     pub fn palette(&self) -> Palette {
@@ -332,6 +381,30 @@ impl MediaCatcherApp {
         if self.screenshot_target.is_none() {
             backend::save_settings(&self.settings);
         }
+    }
+
+    pub fn start_ytdlp_one_click_install(&mut self) {
+        if self.ytdlp_installing {
+            return;
+        }
+        self.ytdlp_installing = true;
+        self.ytdlp_install_progress = 0.02;
+        self.ytdlp_install_status = self
+            .lang()
+            .pick("Downloading yt-dlp...", "Baixando yt-dlp...")
+            .into();
+        backend::spawn_ytdlp_installer(self.lang(), self.worker_tx.clone());
+    }
+
+    pub fn start_whisper_model_download(&mut self, model: &str) {
+        if self.whisper_downloading_model.is_some() {
+            return;
+        }
+        let m = model.trim().to_string();
+        self.whisper_downloading_model = Some(m.clone());
+        self.whisper_download_progress = 0.01;
+        self.whisper_download_status = format!("ggml-{m}.bin...");
+        backend::spawn_whisper_model_downloader(m, self.lang(), self.worker_tx.clone());
     }
 
     pub fn navigate_to(&mut self, module: AppModule) {
@@ -370,6 +443,13 @@ impl MediaCatcherApp {
         self.dc_recent = backend::scan_recent_recordings(&self.settings.my_library_path, "device-");
     }
 
+    pub fn refresh_devices(&mut self) {
+        backend::spawn_device_enumeration(
+            self.worker_tx.clone(),
+            self.runtime_tools.ffmpeg_path.clone(),
+        );
+    }
+
     pub fn paste_into_url(&mut self) {
         if let Ok(mut cb) = arboard::Clipboard::new() {
             if let Ok(text) = cb.get_text() {
@@ -381,16 +461,41 @@ impl MediaCatcherApp {
         }
     }
 
-    pub fn enqueue_download(&mut self, raw_url: &str, audio_only: bool, override_profile: Option<String>) {
+    fn effective_download_slots(&self) -> usize {
+        let base = self.settings.simultaneous_downloads.max(1) as usize;
+        if self.settings.license_tier == "free" {
+            base.min(2)
+        } else {
+            base
+        }
+    }
+
+    pub fn enqueue_download(
+        &mut self,
+        raw_url: &str,
+        audio_only: bool,
+        override_profile: Option<String>,
+    ) {
+        let lang = self.lang();
         let url = raw_url.trim().to_string();
         if url.is_empty() {
-            self.show_toast("Paste a video URL or magnet link first.");
+            self.show_toast(lang.pick(
+                "Paste a video URL or magnet link first.",
+                "Cole uma URL de video ou link magnet primeiro.",
+            ));
             return;
         }
         let id = self.next_id;
         self.next_id += 1;
 
         let is_torrent = url.starts_with("magnet:");
+        let quality = if audio_only {
+            DownloadQuality::AudioMp3_320
+        } else {
+            self.settings.download_quality
+        };
+        let allow_playlist = self.settings.allow_playlist;
+
         let chosen_profile: Option<ConversionProfile> = if let Some(ref pname) = override_profile {
             self.profiles.iter().find(|p| &p.name == pname).cloned()
         } else if self.selected_profile_idx > 0 {
@@ -409,8 +514,8 @@ impl MediaCatcherApp {
             .downloads
             .iter()
             .filter(|d| d.status == DownloadStatus::Downloading)
-            .count() as u32;
-        let max_slots = self.settings.simultaneous_downloads.max(1);
+            .count();
+        let max_slots = self.effective_download_slots();
 
         let initial_status = if active_count < max_slots {
             DownloadStatus::Downloading
@@ -418,9 +523,13 @@ impl MediaCatcherApp {
             DownloadStatus::Queued
         };
         let status_text = if initial_status == DownloadStatus::Queued {
-            format!("Queued (max {} simultaneous)", max_slots)
+            format!(
+                "{} (max {})",
+                lang.pick("Queued", "Na fila"),
+                max_slots
+            )
         } else {
-            "Starting…".into()
+            lang.pick("Starting...", "Iniciando...").into()
         };
 
         self.downloads.insert(
@@ -433,7 +542,9 @@ impl MediaCatcherApp {
                 progress: 0.0,
                 status_text,
                 profile_name: chosen_profile.as_ref().map(|p| p.name.clone()),
-                audio_only,
+                audio_only: audio_only || quality.is_audio_only(),
+                quality,
+                allow_playlist,
                 is_torrent,
                 bytes_received: 0,
                 bytes_total: None,
@@ -449,7 +560,14 @@ impl MediaCatcherApp {
         }
 
         if initial_status == DownloadStatus::Downloading {
-            self.start_download_worker_for(id, url, audio_only, chosen_profile);
+            self.start_download_worker_for(
+                id,
+                url,
+                audio_only || quality.is_audio_only(),
+                quality,
+                allow_playlist,
+                chosen_profile,
+            );
         }
     }
 
@@ -458,6 +576,8 @@ impl MediaCatcherApp {
         id: u64,
         url: String,
         audio_only: bool,
+        quality: DownloadQuality,
+        allow_playlist: bool,
         profile: Option<ConversionProfile>,
     ) {
         let pause = Arc::new(AtomicBool::new(false));
@@ -469,22 +589,38 @@ impl MediaCatcherApp {
                 cancel: Arc::clone(&cancel),
             },
         );
-        backend::spawn_download_worker(
+        let proxy_url = if self.settings.use_proxy && !self.settings.proxy_address.trim().is_empty()
+        {
+            Some(format!(
+                "http://{}:{}",
+                self.settings.proxy_address.trim(),
+                self.settings.proxy_port
+            ))
+        } else {
+            None
+        };
+        let cfg = DownloadWorkerConfig {
             id,
             url,
-            self.settings.default_save_path.clone(),
+            save_dir: self.settings.default_save_path.clone(),
             audio_only,
-            profile,
-            self.runtime_tools.ytdlp_path.is_some(),
-            self.runtime_tools.ffmpeg_path.is_some(),
-            pause,
-            cancel,
-            self.worker_tx.clone(),
-        );
+            quality,
+            allow_playlist,
+            community_cap_1439: self.settings.license_tier == "free"
+                && matches!(quality, DownloadQuality::Best),
+            post_profile: profile,
+            timeout_seconds: self.settings.timeout_seconds,
+            sleep_requests_sec: self.settings.sleep_interval_requests,
+            sleep_interval_sec: self.settings.sleep_interval,
+            proxy_url,
+            lang: self.lang(),
+        };
+        backend::spawn_download_worker(cfg, pause, cancel, self.worker_tx.clone());
     }
 
     pub fn pump_download_queue(&mut self) {
-        let max_slots = self.settings.simultaneous_downloads.max(1) as usize;
+        let lang = self.lang();
+        let max_slots = self.effective_download_slots();
         let mut active = self
             .downloads
             .iter()
@@ -498,17 +634,24 @@ impl MediaCatcherApp {
             }
             if item.status == DownloadStatus::Queued {
                 item.status = DownloadStatus::Downloading;
-                item.status_text = "Starting…".into();
+                item.status_text = lang.pick("Starting...", "Iniciando...").into();
                 let prof = item
                     .profile_name
                     .as_ref()
                     .and_then(|n| self.profiles.iter().find(|p| &p.name == n).cloned());
-                to_start.push((item.id, item.url.clone(), item.audio_only, prof));
+                to_start.push((
+                    item.id,
+                    item.url.clone(),
+                    item.audio_only,
+                    item.quality,
+                    item.allow_playlist,
+                    prof,
+                ));
                 active += 1;
             }
         }
-        for (id, url, audio_only, prof) in to_start {
-            self.start_download_worker_for(id, url, audio_only, prof);
+        for (id, url, audio_only, quality, allow_playlist, prof) in to_start {
+            self.start_download_worker_for(id, url, audio_only, quality, allow_playlist, prof);
         }
     }
 
@@ -522,7 +665,12 @@ impl MediaCatcherApp {
         let active_outs: Vec<String> = self
             .converter_tasks
             .iter()
-            .filter(|t| matches!(t.status, TaskStatus::Waiting | TaskStatus::Starting | TaskStatus::Running))
+            .filter(|t| {
+                matches!(
+                    t.status,
+                    TaskStatus::Waiting | TaskStatus::Starting | TaskStatus::Running
+                )
+            })
             .map(|t| t.output_path.clone())
             .collect();
         let unique = backend::unique_output_path(&desired_output, &active_outs);
@@ -552,11 +700,22 @@ impl MediaCatcherApp {
             },
         );
         self.queue_expanded = true;
-        backend::spawn_ffmpeg_task(id, final_args, out_str, cancel_flag, self.worker_tx.clone());
+        backend::spawn_ffmpeg_task(
+            id,
+            final_args,
+            out_str,
+            cancel_flag,
+            self.lang(),
+            self.worker_tx.clone(),
+        );
     }
 
     fn process_background_events(&mut self) {
-        let mut completed_any = false;
+        let lang = self.lang();
+        let now = backend::now_epoch_secs();
+        let mut completed_or_freed = false;
+        let mut prompt_ytdlp_install = false;
+
         while let Ok(msg) = self.worker_rx.try_recv() {
             match msg {
                 WorkerMessage::DownloadUpdate {
@@ -569,16 +728,20 @@ impl MediaCatcherApp {
                     bytes_total,
                     speed_bps,
                     local_file,
+                    retryable_error,
+                    needs_ytdlp,
                 } => {
+                    let auto_retry_enabled = self.settings.auto_retry_on_blocked;
+                    let max_attempts = self.settings.auto_retry_max_attempts.max(1);
+                    let delay_sec = self.settings.auto_retry_delay_seconds.max(10) as u64;
+
                     if let Some(item) = self.downloads.iter_mut().find(|d| d.id == id) {
                         if let Some(t) = title {
                             if !t.is_empty() {
                                 item.title = t;
                             }
                         }
-                        item.status = status;
                         item.progress = progress;
-                        item.status_text = status_text;
                         if bytes_received > 0 {
                             item.bytes_received = bytes_received;
                         }
@@ -589,9 +752,36 @@ impl MediaCatcherApp {
                         if local_file.is_some() {
                             item.local_file_path = local_file;
                         }
-                        if matches!(status, DownloadStatus::Completed | DownloadStatus::Error) {
-                            completed_any = true;
+
+                        if status == DownloadStatus::Error
+                            && retryable_error
+                            && auto_retry_enabled
+                            && item.retry_attempt < max_attempts
+                        {
+                            item.retry_attempt += 1;
+                            item.status = DownloadStatus::RetryPending;
+                            item.next_retry_epoch_sec = Some(now + delay_sec);
+                            item.status_text = format!(
+                                "{} {}s ({}/{}) - {}",
+                                lang.pick("Auto-retry in", "Nova tentativa em"),
+                                delay_sec,
+                                item.retry_attempt,
+                                max_attempts,
+                                status_text
+                            );
+                            completed_or_freed = true;
+                        } else {
+                            item.status = status;
+                            item.status_text = status_text;
+                            if status == DownloadStatus::Completed || status == DownloadStatus::Error
+                            {
+                                item.next_retry_epoch_sec = None;
+                                completed_or_freed = true;
+                            }
                         }
+                    }
+                    if needs_ytdlp {
+                        prompt_ytdlp_install = true;
                     }
                 }
                 WorkerMessage::ConverterUpdate {
@@ -611,7 +801,7 @@ impl MediaCatcherApp {
                         task.elapsed_sec = elapsed_sec;
                         task.error = error;
                         if status == TaskStatus::Completed {
-                            completed_any = true;
+                            completed_or_freed = true;
                         }
                     }
                 }
@@ -619,36 +809,125 @@ impl MediaCatcherApp {
                     video_devices,
                     audio_devices,
                 } => {
-                    if !video_devices.is_empty() {
-                        self.dc_video_device = video_devices[0].clone();
-                        self.video_devices = video_devices;
-                    }
-                    if !audio_devices.is_empty() {
-                        self.ac_selected_device = audio_devices[0].clone();
-                        self.dc_audio_device = audio_devices
-                            .get(1)
-                            .cloned()
-                            .unwrap_or_else(|| audio_devices[0].clone());
-                        self.audio_devices = audio_devices;
-                    }
+                    self.dc_video_device = video_devices.first().cloned().unwrap_or_default();
+                    self.video_devices = video_devices;
+
+                    self.ac_selected_device = audio_devices.first().cloned().unwrap_or_default();
+                    self.dc_audio_device = audio_devices.first().cloned().unwrap_or_default();
+                    self.audio_devices = audio_devices;
                 }
                 WorkerMessage::NetworkTestResult {
                     ok,
-                    latency_ms: _,
+                    latency_ms,
                     summary,
                 } => {
                     self.net_test_running = false;
                     self.net_test_status = if ok {
-                        format!("Connected — {summary}")
+                        format!(
+                            "{} - {summary} ({latency_ms} ms)",
+                            lang.pick("Connected", "Conectado")
+                        )
                     } else {
-                        summary
+                        format!("{summary} ({latency_ms} ms)")
                     };
+                }
+                WorkerMessage::YtdlpInstallProgress {
+                    progress,
+                    status_text,
+                } => {
+                    self.ytdlp_installing = true;
+                    self.ytdlp_install_progress = progress;
+                    self.ytdlp_install_status = status_text;
+                }
+                WorkerMessage::YtdlpInstallFinished {
+                    ok,
+                    binary_path,
+                    version,
+                    message,
+                } => {
+                    self.ytdlp_installing = false;
+                    self.ytdlp_install_progress = if ok { 1.0 } else { 0.0 };
+                    self.ytdlp_install_status.clear();
+                    if ok {
+                        self.runtime_tools.ytdlp_path = binary_path;
+                        self.runtime_tools.ytdlp_version = version;
+                    }
+                    self.show_toast(message);
+                }
+                WorkerMessage::WhisperModelProgress {
+                    model,
+                    progress,
+                    status_text,
+                } => {
+                    self.whisper_downloading_model = Some(model);
+                    self.whisper_download_progress = progress;
+                    self.whisper_download_status = status_text;
+                }
+                WorkerMessage::WhisperModelFinished {
+                    model,
+                    ok,
+                    model_path,
+                    message,
+                } => {
+                    self.whisper_downloading_model = None;
+                    self.whisper_download_progress = 0.0;
+                    self.whisper_download_status.clear();
+                    if ok {
+                        self.settings.whisper_model_size = model;
+                        backend::save_settings(&self.settings);
+                    }
+                    let toast = if let Some(path) = model_path {
+                        format!("{message} [{}]", path.display())
+                    } else {
+                        message
+                    };
+                    self.show_toast(toast);
                 }
             }
         }
-        if completed_any {
+
+        if prompt_ytdlp_install {
+            self.show_toast(lang.pick(
+                "yt-dlp is required for video sites. Click 'Install yt-dlp (1-Click)' in the bottom bar!",
+                "O yt-dlp e necessario para sites de video. Clique em 'Instalar yt-dlp (1-Clique)' na barra inferior!",
+            ));
+        }
+
+        // Tick active `DownloadStatus::RetryPending` countdowns and re-queue due items
+        let max_attempts = self.settings.auto_retry_max_attempts.max(1);
+        let mut retry_due = false;
+        for item in &mut self.downloads {
+            if item.status == DownloadStatus::RetryPending {
+                if let Some(fire_at) = item.next_retry_epoch_sec {
+                    if now >= fire_at {
+                        item.next_retry_epoch_sec = None;
+                        item.status = DownloadStatus::Queued;
+                        item.status_text = format!(
+                            "{} ({}/{})",
+                            lang.pick("Retrying now...", "Tentando novamente..."),
+                            item.retry_attempt,
+                            max_attempts
+                        );
+                        retry_due = true;
+                    } else {
+                        let rem = fire_at - now;
+                        item.status_text = format!(
+                            "{} {}s ({}/{})",
+                            lang.pick("Auto-retry in", "Nova tentativa em"),
+                            rem,
+                            item.retry_attempt,
+                            max_attempts
+                        );
+                    }
+                }
+            }
+        }
+
+        if completed_or_freed || retry_due {
             self.pump_download_queue();
-            self.refresh_library();
+            if completed_or_freed {
+                self.refresh_library();
+            }
         }
 
         // Auto-stop recording timer check
@@ -687,7 +966,13 @@ impl MediaCatcherApp {
                                 self.seen_clipboard_urls.pop_front();
                             }
                             self.url_input = trimmed.clone();
-                            self.show_toast(format!("Detected media link in clipboard: {trimmed}"));
+                            self.show_toast(format!(
+                                "{}: {trimmed}",
+                                lang.pick(
+                                    "Detected media link in clipboard",
+                                    "Link de midia detectado na area de transferencia"
+                                )
+                            ));
                         }
                     }
                 }
@@ -697,7 +982,6 @@ impl MediaCatcherApp {
         // Scheduler tick (every 15,000 ms)
         if self.last_scheduler_tick.elapsed() >= Duration::from_millis(15_000) {
             self.last_scheduler_tick = Instant::now();
-            let now = backend::now_epoch_secs();
             let mut fired = Vec::new();
             let mut changed = false;
             for item in &mut self.scheduled_items {
@@ -731,14 +1015,18 @@ impl MediaCatcherApp {
     }
 
     pub fn stop_active_recording(&mut self) {
+        let lang = self.lang();
         if let Some(rec) = self.active_recording.take() {
-            match rec.stop() {
+            match rec.stop(lang) {
                 Ok(path) => {
                     let fname = Path::new(&path)
                         .file_name()
                         .and_then(|s| s.to_str())
                         .unwrap_or("recording");
-                    self.show_toast(format!("Saved recording: {fname}"));
+                    self.show_toast(format!(
+                        "{}: {fname}",
+                        lang.pick("Saved recording", "Gravacao salva")
+                    ));
                 }
                 Err(e) => {
                     self.show_toast(e);
@@ -806,17 +1094,16 @@ impl MediaCatcherApp {
     }
 
     fn draw_top_bar(&mut self, ctx: &egui::Context, pal: &Palette) {
+        let lang = self.lang();
         egui::TopBottomPanel::top("top_app_bar")
             .exact_height(50.0)
             .frame(egui::Frame::NONE.fill(pal.window_bg))
             .show(ctx, |ui| {
-                // Surface bar (44px high + 6px bottom margin matching YS in index-NZIC7WSR.js)
                 let bar_rect = Rect::from_min_size(
                     ui.min_rect().min,
                     Vec2::new(ui.available_width(), 44.0),
                 );
                 ui.painter().rect_filled(bar_rect, CornerRadius::ZERO, pal.surface);
-                // Soft drop shadow line underneath
                 ui.painter().line_segment(
                     [
                         Pos2::new(bar_rect.left(), bar_rect.bottom()),
@@ -840,7 +1127,7 @@ impl MediaCatcherApp {
                     Icon::Menu,
                     22.0,
                     pal.text,
-                    "Main menu",
+                    lang.pick("Main menu", "Menu principal"),
                     pal,
                 )
                 .clicked()
@@ -860,7 +1147,7 @@ impl MediaCatcherApp {
                     Icon::ArrowLeft,
                     22.0,
                     back_color,
-                    "Back",
+                    lang.pick("Back", "Voltar"),
                     pal,
                 )
                 .clicked()
@@ -879,7 +1166,7 @@ impl MediaCatcherApp {
                     Icon::ArrowRight,
                     22.0,
                     fwd_color,
-                    "Forward",
+                    lang.pick("Forward", "Avancar"),
                     pal,
                 )
                 .clicked()
@@ -887,28 +1174,31 @@ impl MediaCatcherApp {
                     self.navigate_forward();
                 }
 
-                // Centered module title (20px)
+                // Centered module title (20px) + subtle module accent dot
+                let mod_accent = self.current_module.accent(pal);
                 let title_font = egui::FontId::proportional(20.0);
                 let galley = ui.painter().layout_no_wrap(
-                    self.current_module.title().to_string(),
+                    self.current_module.header_title(lang).to_string(),
                     title_font,
                     pal.text,
                 );
-                ui.painter().galley(
-                    Pos2::new(
-                        bar_rect.center().x - galley.size().x * 0.5,
-                        bar_rect.center().y - galley.size().y * 0.5,
-                    ),
-                    galley,
-                    pal.text,
+                let title_pos = Pos2::new(
+                    bar_rect.center().x - galley.size().x * 0.5,
+                    bar_rect.center().y - galley.size().y * 0.5,
                 );
+                ui.painter().circle_filled(
+                    Pos2::new(title_pos.x - 10.0, bar_rect.center().y),
+                    3.5,
+                    mod_accent,
+                );
+                ui.painter().galley(title_pos, galley, pal.text);
 
-                // Right overflow button (DotsVertical)
+                // Right controls: discrete `EN | PT` language pill + DotsVertical overflow button
                 let mut right_ui = ui.new_child(
                     egui::UiBuilder::new()
                         .max_rect(Rect::from_min_size(
-                            Pos2::new(bar_rect.right() - 52.0, bar_rect.top() + 4.0),
-                            Vec2::new(40.0, 36.0),
+                            Pos2::new(bar_rect.right() - 140.0, bar_rect.top() + 4.0),
+                            Vec2::new(128.0, 36.0),
                         ))
                         .layout(egui::Layout::right_to_left(egui::Align::Center)),
                 );
@@ -918,7 +1208,10 @@ impl MediaCatcherApp {
                     Icon::DotsVertical,
                     20.0,
                     pal.text,
-                    "Theme, tools, and diagnostics",
+                    lang.pick(
+                        "Theme, tools, and diagnostics",
+                        "Tema, ferramentas e diagnostico",
+                    ),
                     pal,
                 )
                 .clicked()
@@ -926,10 +1219,80 @@ impl MediaCatcherApp {
                     self.is_overflow_open = !self.is_overflow_open;
                     self.is_drawer_open = false;
                 }
+
+                right_ui.add_space(6.0);
+                // Segmented EN | PT pill
+                let (pill_rect, _) =
+                    right_ui.allocate_exact_size(Vec2::new(66.0, 24.0), Sense::hover());
+                right_ui
+                    .painter()
+                    .rect_filled(pill_rect, CornerRadius::same(12), pal.card);
+                let en_half = Rect::from_min_max(
+                    pill_rect.min,
+                    Pos2::new(pill_rect.center().x, pill_rect.bottom()),
+                );
+                let pt_half = Rect::from_min_max(
+                    Pos2::new(pill_rect.center().x, pill_rect.top()),
+                    pill_rect.max,
+                );
+                let en_resp = right_ui.interact(
+                    en_half,
+                    egui::Id::new("top_lang_en"),
+                    Sense::click(),
+                );
+                let pt_resp = right_ui.interact(
+                    pt_half,
+                    egui::Id::new("top_lang_pt"),
+                    Sense::click(),
+                );
+                if lang == Lang::En {
+                    right_ui
+                        .painter()
+                        .rect_filled(en_half, CornerRadius::same(12), pal.accent);
+                } else {
+                    right_ui
+                        .painter()
+                        .rect_filled(pt_half, CornerRadius::same(12), pal.accent);
+                }
+                let en_g = right_ui.painter().layout_no_wrap(
+                    "EN".into(),
+                    egui::FontId::proportional(11.0),
+                    if lang == Lang::En {
+                        Color32::WHITE
+                    } else {
+                        pal.text_2
+                    },
+                );
+                let pt_g = right_ui.painter().layout_no_wrap(
+                    "PT".into(),
+                    egui::FontId::proportional(11.0),
+                    if lang == Lang::Pt {
+                        Color32::WHITE
+                    } else {
+                        pal.text_2
+                    },
+                );
+                right_ui.painter().galley(
+                    en_half.center() - en_g.size() * 0.5,
+                    en_g,
+                    Color32::WHITE,
+                );
+                right_ui.painter().galley(
+                    pt_half.center() - pt_g.size() * 0.5,
+                    pt_g,
+                    Color32::WHITE,
+                );
+                if en_resp.on_hover_text("English").clicked() {
+                    self.set_lang(Lang::En);
+                }
+                if pt_resp.on_hover_text("Portugues (Brasil)").clicked() {
+                    self.set_lang(Lang::Pt);
+                }
             });
     }
 
     fn draw_status_bar(&mut self, ctx: &egui::Context, pal: &Palette) {
+        let lang = self.lang();
         egui::TopBottomPanel::bottom("bottom_status_bar")
             .exact_height(26.0)
             .frame(
@@ -939,7 +1302,6 @@ impl MediaCatcherApp {
             )
             .show(ctx, |ui| {
                 ui.horizontal_centered(|ui| {
-                    // Left status indicators
                     let ff_ready = self.runtime_tools.ffmpeg_path.is_some();
                     let pill_color = if ff_ready {
                         Color32::from_rgb(0x66, 0xBB, 0x6A)
@@ -958,9 +1320,9 @@ impl MediaCatcherApp {
                                 ui.painter().circle_filled(dot_rect.center(), 3.0, pill_color);
                                 ui.label(
                                     egui::RichText::new(if ff_ready {
-                                        "FFmpeg engine ready"
+                                        lang.pick("FFmpeg engine ready", "Motor FFmpeg pronto")
                                     } else {
-                                        "Built-in HTTP mode"
+                                        lang.pick("Direct HTTP mode", "Modo HTTP direto")
                                     })
                                     .size(11.0)
                                     .strong()
@@ -969,6 +1331,62 @@ impl MediaCatcherApp {
                             });
                         });
 
+                    // 1-Click yt-dlp bootstrap button / status pill
+                    if self.ytdlp_installing {
+                        egui::Frame::NONE
+                            .fill(theme::with_alpha(pal.accent, 38))
+                            .corner_radius(CornerRadius::same(9))
+                            .inner_margin(Margin::symmetric(9, 2))
+                            .show(ui, |ui| {
+                                ui.label(
+                                    egui::RichText::new(format!(
+                                        "{} ({:.0}%)",
+                                        self.ytdlp_install_status,
+                                        self.ytdlp_install_progress * 100.0
+                                    ))
+                                    .size(11.0)
+                                    .color(pal.accent_light),
+                                );
+                            });
+                    } else if self.runtime_tools.ytdlp_path.is_none() {
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    egui::RichText::new(lang.pick(
+                                        "Install yt-dlp Engine (1-Click)",
+                                        "Instalar Motor yt-dlp (1-Clique)",
+                                    ))
+                                    .size(11.0)
+                                    .strong()
+                                    .color(Color32::WHITE),
+                                )
+                                .fill(pal.accent)
+                                .corner_radius(CornerRadius::same(9)),
+                            )
+                            .on_hover_text(lang.pick(
+                                "Download official standalone yt-dlp binary into <app_data>/bin",
+                                "Baixar o binario oficial do yt-dlp para <app_data>/bin",
+                            ))
+                            .clicked()
+                        {
+                            self.start_ytdlp_one_click_install();
+                        }
+                    } else {
+                        let yt_col = Color32::from_rgb(0x42, 0xA5, 0xF5);
+                        egui::Frame::NONE
+                            .fill(theme::with_alpha(yt_col, 30))
+                            .corner_radius(CornerRadius::same(9))
+                            .inner_margin(Margin::symmetric(9, 2))
+                            .show(ui, |ui| {
+                                ui.label(
+                                    egui::RichText::new(lang.pick("yt-dlp ready", "yt-dlp pronto"))
+                                        .size(11.0)
+                                        .strong()
+                                        .color(yt_col),
+                                );
+                            });
+                    }
+
                     if self.settings.enable_clipboard_monitor {
                         egui::Frame::NONE
                             .fill(theme::with_alpha(pal.accent_light, 34))
@@ -976,9 +1394,12 @@ impl MediaCatcherApp {
                             .inner_margin(Margin::symmetric(9, 2))
                             .show(ui, |ui| {
                                 ui.label(
-                                    egui::RichText::new("Clipboard monitor active")
-                                        .size(11.0)
-                                        .color(pal.accent_light),
+                                    egui::RichText::new(lang.pick(
+                                        "Clipboard monitor active",
+                                        "Monitor de area de transferencia ativo",
+                                    ))
+                                    .size(11.0)
+                                    .color(pal.accent_light),
                                 );
                             });
                     }
@@ -992,9 +1413,12 @@ impl MediaCatcherApp {
                         if ui
                             .add(
                                 egui::Button::new(
-                                    egui::RichText::new(format!("{pending_sched} scheduled"))
-                                        .size(11.0)
-                                        .color(pal.warning),
+                                    egui::RichText::new(format!(
+                                        "{pending_sched} {}",
+                                        lang.pick("scheduled", "agendado(s)")
+                                    ))
+                                    .size(11.0)
+                                    .color(pal.warning),
                                 )
                                 .fill(theme::with_alpha(pal.warning, 30))
                                 .corner_radius(CornerRadius::same(9)),
@@ -1008,13 +1432,19 @@ impl MediaCatcherApp {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let about_resp = ui.add(
                             egui::Label::new(
-                                egui::RichText::new("Media Catcher Studio · v1.0.0")
+                                egui::RichText::new("Media Catcher Studio - v1.0.0")
                                     .size(11.0)
                                     .color(pal.text_2),
                             )
                             .sense(Sense::click()),
                         );
-                        if about_resp.on_hover_text("About Media Catcher Studio").clicked() {
+                        if about_resp
+                            .on_hover_text(lang.pick(
+                                "About Media Catcher Studio",
+                                "Sobre o Media Catcher Studio",
+                            ))
+                            .clicked()
+                        {
                             self.active_modal = Some(ModalKind::About);
                         }
                     });
@@ -1023,13 +1453,13 @@ impl MediaCatcherApp {
     }
 
     fn draw_left_rail(&mut self, ctx: &egui::Context, pal: &Palette) {
+        let lang = self.lang();
         egui::SidePanel::left("left_nav_rail")
             .exact_width(98.0)
             .resizable(false)
             .show_separator_line(false)
             .frame(egui::Frame::NONE.fill(pal.window_bg))
             .show(ctx, |ui| {
-                // 94px wide rail card with right rounded corners (0 16px 16px 0) and 4px vertical margin
                 let avail = ui.max_rect();
                 let rail_rect = Rect::from_min_max(
                     Pos2::new(avail.left(), avail.top() + 4.0),
@@ -1061,7 +1491,6 @@ impl MediaCatcherApp {
                 }
                 rail_ui.add_space(10.0);
 
-                // 1px divider (width = 94 - 32 = 62px)
                 let (div_rect, _) =
                     rail_ui.allocate_exact_size(Vec2::new(62.0, 1.0), Sense::hover());
                 rail_ui
@@ -1077,7 +1506,6 @@ impl MediaCatcherApp {
                         self.navigate_to(module);
                     }
 
-                    // 60x34 pill with 17px corner radius
                     let pill_rect = Rect::from_center_size(
                         Pos2::new(item_rect.center().x, item_rect.top() + 18.0),
                         Vec2::new(60.0, 34.0),
@@ -1108,7 +1536,7 @@ impl MediaCatcherApp {
                     };
                     let font = egui::FontId::proportional(10.8);
                     let galley = rail_ui.painter().layout_no_wrap(
-                        module.title().to_string(),
+                        module.title(lang).to_string(),
                         font,
                         label_col,
                     );
@@ -1129,6 +1557,7 @@ impl MediaCatcherApp {
         if !self.is_overflow_open {
             return;
         }
+        let lang = self.lang();
         let screen = ctx.screen_rect();
         egui::Area::new(egui::Id::new("overflow_scrim"))
             .order(egui::Order::Middle)
@@ -1151,23 +1580,51 @@ impl MediaCatcherApp {
                     .stroke(Stroke::new(1.0_f32, pal.divider))
                     .show(ui, |ui| {
                         ui.set_width(256.0);
-                        if Self::menu_row_btn(ui, Icon::Refresh, "Check for updates", pal) {
+                        if Self::menu_row_btn(
+                            ui,
+                            Icon::Refresh,
+                            lang.pick("Check for updates", "Verificar atualizacoes"),
+                            pal,
+                        ) {
                             self.is_overflow_open = false;
-                            self.show_toast("You are running the latest version (v1.0.0).");
+                            self.show_toast(lang.pick(
+                                "You are running the latest version (v1.0.0).",
+                                "Voce esta usando a versao mais recente (v1.0.0).",
+                            ));
                         }
-                        if Self::menu_row_btn(ui, Icon::Info, "Diagnostics", pal) {
+                        if Self::menu_row_btn(
+                            ui,
+                            Icon::Info,
+                            lang.pick("Diagnostics & Engines", "Diagnostico e Motores"),
+                            pal,
+                        ) {
                             self.is_overflow_open = false;
                             self.active_modal = Some(ModalKind::Diagnostics);
                         }
-                        if Self::menu_row_btn(ui, Icon::Link, "Test internet connection", pal) {
+                        if Self::menu_row_btn(
+                            ui,
+                            Icon::Link,
+                            lang.pick("Test internet connection", "Testar conexao com a internet"),
+                            pal,
+                        ) {
                             self.is_overflow_open = false;
                             self.active_modal = Some(ModalKind::NetworkTest);
                         }
-                        if Self::menu_row_btn(ui, Icon::Info, "About", pal) {
+                        if Self::menu_row_btn(
+                            ui,
+                            Icon::Info,
+                            lang.pick("About", "Sobre"),
+                            pal,
+                        ) {
                             self.is_overflow_open = false;
                             self.active_modal = Some(ModalKind::About);
                         }
-                        if Self::menu_row_btn(ui, Icon::Monitor, "Reset window size", pal) {
+                        if Self::menu_row_btn(
+                            ui,
+                            Icon::Monitor,
+                            lang.pick("Reset window size", "Redefinir tamanho da janela"),
+                            pal,
+                        ) {
                             self.is_overflow_open = false;
                             ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(Vec2::new(
                                 1160.0, 700.0,
@@ -1179,9 +1636,9 @@ impl MediaCatcherApp {
                         ui.add_space(4.0);
 
                         let (mode_icon, mode_label) = if self.settings.dark_theme {
-                            (Icon::Sun, "Light mode")
+                            (Icon::Sun, lang.pick("Light mode", "Modo claro"))
                         } else {
-                            (Icon::Moon, "Dark mode")
+                            (Icon::Moon, lang.pick("Dark mode", "Modo escuro"))
                         };
                         if Self::menu_row_btn(ui, mode_icon, mode_label, pal) {
                             self.settings.dark_theme = !self.settings.dark_theme;
@@ -1195,7 +1652,7 @@ impl MediaCatcherApp {
                         ui.add_space(6.0);
 
                         ui.label(
-                            egui::RichText::new("Theme color")
+                            egui::RichText::new(lang.pick("Theme color", "Cor do tema"))
                                 .size(12.5)
                                 .color(pal.text_2),
                         );
@@ -1207,7 +1664,8 @@ impl MediaCatcherApp {
                                     ui.allocate_exact_size(Vec2::splat(36.0), Sense::click());
                                 ui.painter()
                                     .circle_filled(sw_rect.center(), 17.0, theme.accent());
-                                if self.settings.color_theme == theme.index() {
+                                let is_sel = self.settings.color_theme == theme.index();
+                                if is_sel {
                                     ui.painter().circle_stroke(
                                         sw_rect.center(),
                                         17.0,
@@ -1217,7 +1675,7 @@ impl MediaCatcherApp {
                                 icons::paint_icon(
                                     ui.painter(),
                                     sw_rect,
-                                    Icon::Palette,
+                                    if is_sel { Icon::Check } else { Icon::Palette },
                                     15.0,
                                     Color32::WHITE,
                                 );
@@ -1228,13 +1686,6 @@ impl MediaCatcherApp {
                                 }
                             }
                         });
-
-                        ui.add_space(6.0);
-                        Self::thin_divider(ui, pal);
-                        ui.add_space(4.0);
-                        if Self::menu_row_btn(ui, Icon::Close, "Close menu", pal) {
-                            self.is_overflow_open = false;
-                        }
                     });
             });
     }
@@ -1243,6 +1694,7 @@ impl MediaCatcherApp {
         if !self.is_drawer_open {
             return;
         }
+        let lang = self.lang();
         let screen = ctx.screen_rect();
         egui::Area::new(egui::Id::new("drawer_scrim"))
             .order(egui::Order::Middle)
@@ -1252,138 +1704,188 @@ impl MediaCatcherApp {
                 ui.painter().rect_filled(
                     rect,
                     CornerRadius::ZERO,
-                    Color32::from_rgba_unmultiplied(0, 0, 0, 128),
+                    Color32::from_rgba_unmultiplied(0, 0, 0, 140),
                 );
                 if resp.clicked() {
                     self.is_drawer_open = false;
                 }
             });
 
-        egui::Area::new(egui::Id::new("drawer_pane"))
+        egui::Area::new(egui::Id::new("slide_out_drawer"))
             .order(egui::Order::Foreground)
             .fixed_pos(screen.min)
             .show(ctx, |ui| {
-                let pane_rect = Rect::from_min_size(screen.min, Vec2::new(300.0, screen.height()));
-                ui.painter().rect_filled(
-                    pane_rect,
-                    CornerRadius {
-                        nw: 0,
-                        sw: 0,
-                        ne: 12,
-                        se: 12,
-                    },
-                    pal.card,
-                );
+                let drawer_rect = Rect::from_min_size(screen.min, Vec2::new(300.0, screen.height()));
+                ui.painter()
+                    .rect_filled(drawer_rect, CornerRadius::ZERO, pal.surface);
 
-                let mut pane_ui = ui.new_child(egui::UiBuilder::new().max_rect(pane_rect));
+                let mut d_ui = ui.new_child(egui::UiBuilder::new().max_rect(drawer_rect));
+                egui::Frame::NONE
+                    .fill(pal.accent)
+                    .inner_margin(Margin::symmetric(20, 16))
+                    .show(&mut d_ui, |ui| {
+                        ui.set_width(260.0);
+                        ui.horizontal(|ui| {
+                            let (r, _) = ui.allocate_exact_size(Vec2::splat(42.0), Sense::hover());
+                            icons::paint_app_emblem(ui.painter(), r, pal.accent_dark);
+                            ui.add_space(6.0);
+                            ui.vertical(|ui| {
+                                ui.label(
+                                    egui::RichText::new("Media Catcher Studio")
+                                        .size(16.0)
+                                        .strong()
+                                        .color(Color32::WHITE),
+                                );
+                                ui.label(
+                                    egui::RichText::new("v1.0.0")
+                                        .size(12.0)
+                                        .color(Color32::from_rgba_unmultiplied(255, 255, 255, 210)),
+                                );
+                            });
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if theme::icon_button(
+                                    ui,
+                                    32.0,
+                                    Icon::Close,
+                                    18.0,
+                                    Color32::WHITE,
+                                    lang.pick("Close menu", "Fechar menu"),
+                                    pal,
+                                )
+                                .clicked()
+                                {
+                                    self.is_drawer_open = false;
+                                }
+                            });
+                        });
+                    });
 
-                // Accent header (padding 20px 16px 12px 16px)
-                let hdr_rect =
-                    Rect::from_min_size(pane_rect.min, Vec2::new(300.0, 74.0));
-                pane_ui.painter().rect_filled(
-                    hdr_rect,
-                    CornerRadius {
-                        nw: 0,
-                        sw: 0,
-                        ne: 12,
-                        se: 0,
-                    },
-                    pal.accent,
-                );
+                egui::ScrollArea::vertical()
+                    .max_height(screen.height() - 80.0)
+                    .show(&mut d_ui, |ui| {
+                        ui.set_width(300.0);
+                        egui::Frame::NONE
+                            .inner_margin(Margin::symmetric(12, 10))
+                            .show(ui, |ui| {
+                                for m in AppModule::PRIMARY {
+                                    if Self::drawer_item(
+                                        ui,
+                                        m.icon(),
+                                        m.header_title(lang),
+                                        self.current_module == m,
+                                        pal,
+                                    ) {
+                                        self.navigate_to(m);
+                                    }
+                                }
 
-                let mut hdr_ui = pane_ui.new_child(
-                    egui::UiBuilder::new()
-                        .max_rect(hdr_rect.shrink2(Vec2::new(16.0, 14.0)))
-                        .layout(egui::Layout::left_to_right(egui::Align::Center)),
-                );
-                let (emb_rect, _) = hdr_ui.allocate_exact_size(Vec2::splat(42.0), Sense::hover());
-                icons::paint_app_emblem(hdr_ui.painter(), emb_rect, pal.accent_dark);
-                hdr_ui.add_space(8.0);
-                hdr_ui.label(
-                    egui::RichText::new("Media Catcher")
-                        .size(18.0)
-                        .strong()
-                        .color(Color32::WHITE),
-                );
-                hdr_ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if theme::icon_button(
-                        ui,
-                        32.0,
-                        Icon::Close,
-                        18.0,
-                        Color32::WHITE,
-                        "Close drawer",
-                        pal,
-                    )
-                    .clicked()
-                    {
-                        self.is_drawer_open = false;
-                    }
-                });
+                                ui.add_space(6.0);
+                                Self::thin_divider(ui, pal);
+                                ui.add_space(6.0);
 
-                let body_rect = Rect::from_min_max(
-                    Pos2::new(pane_rect.left(), hdr_rect.bottom() + 6.0),
-                    pane_rect.max,
-                )
-                .shrink2(Vec2::new(8.0, 6.0));
-                let mut body_ui = pane_ui.new_child(egui::UiBuilder::new().max_rect(body_rect));
-                egui::ScrollArea::vertical().show(&mut body_ui, |ui| {
-                    for m in AppModule::PRIMARY {
-                        let active = self.current_module == m;
-                        if Self::drawer_item(ui, m.icon(), m.title(), active, pal) {
-                            self.navigate_to(m);
-                        }
-                    }
-                    ui.add_space(4.0);
-                    Self::thin_divider(ui, pal);
-                    ui.add_space(4.0);
+                                for m in AppModule::SECONDARY {
+                                    if Self::drawer_item(
+                                        ui,
+                                        m.icon(),
+                                        m.header_title(lang),
+                                        self.current_module == m,
+                                        pal,
+                                    ) {
+                                        self.navigate_to(m);
+                                    }
+                                }
 
-                    for m in AppModule::SECONDARY {
-                        let active = self.current_module == m;
-                        if Self::drawer_item(ui, m.icon(), m.title(), active, pal) {
-                            self.navigate_to(m);
-                        }
-                    }
-                    ui.add_space(4.0);
-                    Self::thin_divider(ui, pal);
-                    ui.add_space(4.0);
+                                ui.add_space(6.0);
+                                Self::thin_divider(ui, pal);
+                                ui.add_space(6.0);
 
-                    if Self::drawer_item(ui, Icon::CloudDownload, "Batch downloads", false, pal) {
-                        self.is_drawer_open = false;
-                        self.active_modal = Some(ModalKind::BatchDownloads);
-                    }
-                    if Self::drawer_item(ui, Icon::Clock, "Scheduled downloads", false, pal) {
-                        self.is_drawer_open = false;
-                        self.active_modal = Some(ModalKind::ScheduledList);
-                    }
-                    if Self::drawer_item(ui, Icon::QrCode, "Share with mobile", false, pal) {
-                        self.is_drawer_open = false;
-                        if let Some(file) = rfd::FileDialog::new().pick_file() {
-                            self.active_modal =
-                                Some(ModalKind::QrShare(file.to_string_lossy().to_string()));
-                        } else {
-                            self.active_modal =
-                                Some(ModalKind::QrShare(self.settings.my_library_path.clone()));
-                        }
-                    }
-                    if Self::drawer_item(ui, Icon::Cast, "Cast to…", false, pal) {
-                        self.is_drawer_open = false;
-                        self.active_modal =
-                            Some(ModalKind::CastTo("Selected Library Media".into()));
-                    }
+                                if Self::drawer_item(
+                                    ui,
+                                    Icon::Paste,
+                                    lang.pick("Batch downloads", "Downloads em lote"),
+                                    false,
+                                    pal,
+                                ) {
+                                    self.is_drawer_open = false;
+                                    self.active_modal = Some(ModalKind::BatchDownloads);
+                                }
+                                let sched_label = {
+                                    let cnt = self
+                                        .scheduled_items
+                                        .iter()
+                                        .filter(|s| s.status == "pending")
+                                        .count();
+                                    let base = lang.pick(
+                                        "Scheduled downloads",
+                                        "Downloads agendados",
+                                    );
+                                    if cnt > 0 {
+                                        format!("{base} ({cnt})")
+                                    } else {
+                                        base.to_string()
+                                    }
+                                };
+                                if Self::drawer_item(ui, Icon::Clock, &sched_label, false, pal) {
+                                    self.is_drawer_open = false;
+                                    self.active_modal = Some(ModalKind::ScheduledList);
+                                }
+                                if Self::drawer_item(
+                                    ui,
+                                    Icon::QrCode,
+                                    lang.pick("Share with mobile", "Compartilhar no celular"),
+                                    false,
+                                    pal,
+                                ) {
+                                    self.is_drawer_open = false;
+                                    let target = if !self.url_input.trim().is_empty() {
+                                        self.url_input.trim().to_string()
+                                    } else {
+                                        self.display_save_path()
+                                    };
+                                    self.active_modal = Some(ModalKind::QrShare(target));
+                                }
+                                if Self::drawer_item(
+                                    ui,
+                                    Icon::Cast,
+                                    lang.pick("Cast to...", "Transmitir para..."),
+                                    false,
+                                    pal,
+                                ) {
+                                    self.is_drawer_open = false;
+                                    let sample = self
+                                        .library_items
+                                        .first()
+                                        .map(|i| i.name.clone())
+                                        .unwrap_or_else(|| "Library Media".into());
+                                    self.active_modal = Some(ModalKind::CastTo(sample));
+                                }
 
-                    ui.add_space(4.0);
-                    Self::thin_divider(ui, pal);
-                    ui.add_space(4.0);
-                    if Self::drawer_item(ui, Icon::Close, "Close Media Catcher?", false, pal) {
-                        self.is_drawer_open = false;
-                        if self.settings.confirm_on_close {
-                            self.active_modal = Some(ModalKind::CloseConfirm);
-                        } else {
-                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                        }
-                    }
-                });
+                                ui.add_space(6.0);
+                                Self::thin_divider(ui, pal);
+                                ui.add_space(6.0);
+
+                                if Self::drawer_item(
+                                    ui,
+                                    Icon::Info,
+                                    lang.pick("Diagnostics & Engines", "Diagnostico e Motores"),
+                                    false,
+                                    pal,
+                                ) {
+                                    self.is_drawer_open = false;
+                                    self.active_modal = Some(ModalKind::Diagnostics);
+                                }
+                                if Self::drawer_item(
+                                    ui,
+                                    Icon::Info,
+                                    lang.pick("About", "Sobre"),
+                                    false,
+                                    pal,
+                                ) {
+                                    self.is_drawer_open = false;
+                                    self.active_modal = Some(ModalKind::About);
+                                }
+                            });
+                    });
             });
     }
 
@@ -1391,561 +1893,811 @@ impl MediaCatcherApp {
         let Some(modal) = self.active_modal.clone() else {
             return;
         };
+        let lang = self.lang();
+        let screen = ctx.screen_rect();
+        egui::Area::new(egui::Id::new("modal_scrim"))
+            .order(egui::Order::Middle)
+            .fixed_pos(screen.min)
+            .show(ctx, |ui| {
+                let (r, _) = ui.allocate_exact_size(screen.size(), Sense::click());
+                ui.painter().rect_filled(
+                    r,
+                    CornerRadius::ZERO,
+                    Color32::from_rgba_unmultiplied(0, 0, 0, 155),
+                );
+            });
 
         let mut close_modal = false;
-        egui::Window::new(match &modal {
-            ModalKind::About => "About Media Catcher Studio",
-            ModalKind::BatchDownloads => "Batch Downloads",
-            ModalKind::ScheduleNew => "Schedule Download",
-            ModalKind::ScheduledList => "Scheduled Downloads",
-            ModalKind::Diagnostics => "Runtime Diagnostics",
-            ModalKind::NetworkTest => "Internet Connection Test",
-            ModalKind::QrShare(_) => "Share Over Local Network",
-            ModalKind::CastTo(_) => "Cast to UPnP / DLNA Device",
-            ModalKind::CloseConfirm => "Close Media Catcher Studio?",
-        })
-        .collapsible(false)
-        .resizable(false)
-        .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
-        .frame(
-            egui::Frame::NONE
-                .fill(pal.card)
-                .corner_radius(CornerRadius::same(12))
-                .inner_margin(Margin::same(20))
-                .stroke(Stroke::new(1.0_f32, pal.control_border)),
-        )
-        .show(ctx, |ui| {
-            ui.set_width(480.0);
-            match modal {
-                ModalKind::About => {
-                    ui.horizontal(|ui| {
-                        let (r, _) = ui.allocate_exact_size(Vec2::splat(52.0), Sense::hover());
-                        icons::paint_app_emblem(ui.painter(), r, pal.accent);
-                        ui.add_space(8.0);
-                        ui.vertical(|ui| {
-                            ui.label(
-                                egui::RichText::new("Media Catcher Studio")
-                                    .size(19.0)
-                                    .strong(),
-                            );
-                            ui.label(
-                                egui::RichText::new("Version 1.0.0 — Native Desktop Suite")
+        let title = match &modal {
+            ModalKind::About => lang.pick("About Media Catcher Studio", "Sobre o Media Catcher Studio"),
+            ModalKind::BatchDownloads => lang.pick("Batch Downloads", "Downloads em Lote"),
+            ModalKind::ScheduleNew => lang.pick("Schedule Download", "Agendar Download"),
+            ModalKind::ScheduledList => lang.pick("Scheduled Downloads", "Downloads Agendados"),
+            ModalKind::Diagnostics => lang.pick("System Diagnostics & Engines", "Diagnostico do Sistema e Motores"),
+            ModalKind::NetworkTest => lang.pick("Internet Connection Test", "Teste de Conexao com a Internet"),
+            ModalKind::QrShare(_) => lang.pick("Share with Mobile (LAN QR)", "Compartilhar no Celular (QR na Rede)"),
+            ModalKind::CastTo(_) => lang.pick("Cast to DLNA / UPnP Device", "Transmitir para Dispositivo DLNA / UPnP"),
+            ModalKind::CloseConfirm => lang.pick("Quit Application?", "Sair do Aplicativo?"),
+        };
+
+        egui::Window::new(title)
+            .collapsible(false)
+            .resizable(false)
+            .order(egui::Order::Foreground)
+            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+            .frame(
+                egui::Frame::NONE
+                    .fill(pal.card)
+                    .corner_radius(CornerRadius::same(12))
+                    .inner_margin(Margin::same(20))
+                    .stroke(Stroke::new(1.0_f32, pal.control_border)),
+            )
+            .show(ctx, |ui| {
+                ui.set_width(500.0);
+                match modal {
+                    ModalKind::About => {
+                        ui.horizontal(|ui| {
+                            let (r, _) = ui.allocate_exact_size(Vec2::splat(52.0), Sense::hover());
+                            icons::paint_app_emblem(ui.painter(), r, pal.accent);
+                            ui.add_space(8.0);
+                            ui.vertical(|ui| {
+                                ui.label(
+                                    egui::RichText::new("Media Catcher Studio")
+                                        .size(19.0)
+                                        .strong(),
+                                );
+                                ui.label(
+                                    egui::RichText::new(lang.pick(
+                                        "Version 1.0.0 - Native Desktop Media Suite",
+                                        "Versao 1.0.0 - Suite Nativa de Midia para Desktop",
+                                    ))
                                     .size(12.0)
                                     .color(pal.text_2),
-                            );
+                                );
+                            });
                         });
-                    });
-                    ui.add_space(12.0);
-                    theme::card_frame(pal, 12).show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.label(format!(
-                            "Platform: {} ({})",
-                            std::env::consts::OS,
-                            std::env::consts::ARCH
-                        ));
-                        ui.add_space(4.0);
-                        ui.label(format!(
-                            "FFmpeg: {}",
-                            if self.runtime_tools.ffmpeg_path.is_some() {
-                                &self.runtime_tools.ffmpeg_version
-                            } else {
-                                "Not found on PATH"
-                            }
-                        ));
-                        ui.add_space(4.0);
-                        ui.label(format!(
-                            "yt-dlp extractor: {}",
-                            if self.runtime_tools.ytdlp_path.is_some() {
-                                &self.runtime_tools.ytdlp_version
-                            } else {
-                                "Optional (using built-in HTTP downloader)"
-                            }
-                        ));
-                        ui.add_space(4.0);
-                        ui.label(format!("Built-in conversion profiles: {}", self.profiles.len()));
-                    });
-                    ui.add_space(12.0);
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui
-                            .add(
-                                egui::Button::new(
-                                    egui::RichText::new("Close").color(Color32::WHITE).strong(),
-                                )
-                                .fill(pal.accent)
-                                .min_size(Vec2::new(90.0, 36.0)),
-                            )
-                            .clicked()
-                        {
-                            close_modal = true;
-                        }
-                    });
-                }
-                ModalKind::BatchDownloads => {
-                    ui.label(
-                        egui::RichText::new(
-                            "Paste one URL or magnet link per line, or load links from a text file:",
-                        )
-                        .size(12.5)
-                        .color(pal.text_2),
-                    );
-                    ui.add_space(8.0);
-                    ui.add(
-                        egui::TextEdit::multiline(&mut self.batch_text_input)
-                            .desired_rows(7)
-                            .desired_width(f32::INFINITY)
-                            .hint_text("https://example.com/video1.mp4\nhttps://example.com/video2.mp4"),
-                    );
-                    ui.add_space(8.0);
-                    ui.horizontal(|ui| {
-                        if theme::tool_button(ui, Some(Icon::FolderOpen), "Import .txt / .m3u", false, pal)
-                            .clicked()
-                        {
-                            if let Some(path) = rfd::FileDialog::new()
-                                .add_filter("URL lists", &["txt", "m3u", "csv"])
-                                .pick_file()
-                            {
-                                if let Ok(content) = std::fs::read_to_string(path) {
-                                    self.batch_text_input = content;
+                        ui.add_space(12.0);
+                        theme::card_frame(pal, 12).show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.label(format!(
+                                "{}: {} ({})",
+                                lang.pick("Platform", "Plataforma"),
+                                std::env::consts::OS,
+                                std::env::consts::ARCH
+                            ));
+                            ui.add_space(4.0);
+                            ui.label(format!(
+                                "FFmpeg: {}",
+                                if self.runtime_tools.ffmpeg_path.is_some() {
+                                    &self.runtime_tools.ffmpeg_version
+                                } else {
+                                    lang.pick("Not found in bin/ or PATH", "Nao encontrado em bin/ ou PATH")
                                 }
-                            }
-                        }
-                        ui.checkbox(&mut self.batch_audio_only, "Extract audio only (MP3)");
-                    });
-                    let urls: Vec<String> = self
-                        .batch_text_input
-                        .lines()
-                        .map(str::trim)
-                        .filter(|l| {
-                            l.starts_with("http://")
-                                || l.starts_with("https://")
-                                || l.starts_with("magnet:?")
-                        })
-                        .map(str::to_string)
-                        .collect();
-                    ui.add_space(10.0);
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            egui::RichText::new(format!("{} valid link(s) detected", urls.len()))
-                                .size(12.0)
-                                .color(pal.text_2),
-                        );
+                            ));
+                            ui.add_space(4.0);
+                            ui.label(format!(
+                                "yt-dlp: {}",
+                                if self.runtime_tools.ytdlp_path.is_some() {
+                                    &self.runtime_tools.ytdlp_version
+                                } else {
+                                    lang.pick("Not installed (1-Click available)", "Nao instalado (1-Clique disponivel)")
+                                }
+                            ));
+                            ui.add_space(4.0);
+                            ui.label(format!(
+                                "{}: {}",
+                                lang.pick("Built-in conversion profiles", "Perfis integrados de conversao"),
+                                self.profiles.len()
+                            ));
+                        });
+                        ui.add_space(12.0);
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if ui
-                                .add_enabled(
-                                    !urls.is_empty(),
+                                .add(
                                     egui::Button::new(
-                                        egui::RichText::new(format!(
-                                            "Queue {} download(s)",
-                                            urls.len()
-                                        ))
-                                        .color(Color32::WHITE)
-                                        .strong(),
+                                        egui::RichText::new(lang.pick("Close", "Fechar"))
+                                            .color(Color32::WHITE)
+                                            .strong(),
                                     )
                                     .fill(pal.accent)
-                                    .min_size(Vec2::new(150.0, 36.0)),
+                                    .min_size(Vec2::new(90.0, 36.0)),
                                 )
                                 .clicked()
                             {
-                                let ao = self.batch_audio_only;
-                                for u in urls {
-                                    self.enqueue_download(&u, ao, None);
-                                }
-                                self.batch_text_input.clear();
-                                self.navigate_to(AppModule::Downloader);
-                                close_modal = true;
-                            }
-                            if theme::tool_button(ui, None, "Cancel", false, pal).clicked() {
                                 close_modal = true;
                             }
                         });
-                    });
-                }
-                ModalKind::ScheduleNew => {
-                    ui.label("URL to schedule:");
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.sched_url_input)
-                            .desired_width(f32::INFINITY)
-                            .hint_text("https://…"),
-                    );
-                    ui.add_space(8.0);
-                    ui.horizontal(|ui| {
-                        ui.label("Start after (minutes):");
-                        ui.add(egui::DragValue::new(&mut self.sched_delay_minutes).range(1..=1440));
-                        ui.add_space(12.0);
-                        ui.label("Recurrence:");
-                        egui::ComboBox::from_id_salt("sched_rec_cb")
-                            .selected_text(&self.sched_recurrence)
-                            .show_ui(ui, |ui| {
-                                ui.selectable_value(&mut self.sched_recurrence, "once".into(), "Once");
-                                ui.selectable_value(&mut self.sched_recurrence, "daily".into(), "Daily");
-                                ui.selectable_value(&mut self.sched_recurrence, "weekly".into(), "Weekly");
-                            });
-                    });
-                    ui.add_space(6.0);
-                    ui.checkbox(&mut self.sched_audio_only, "Download as audio only (MP3)");
-                    ui.add_space(12.0);
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui
-                            .add_enabled(
-                                !self.sched_url_input.trim().is_empty(),
-                                egui::Button::new(
-                                    egui::RichText::new("Schedule").color(Color32::WHITE).strong(),
-                                )
-                                .fill(pal.accent)
-                                .min_size(Vec2::new(110.0, 36.0)),
+                    }
+                    ModalKind::BatchDownloads => {
+                        ui.label(
+                            egui::RichText::new(lang.pick(
+                                "Paste one URL or magnet link per line, or load links from a text file:",
+                                "Cole uma URL ou link magnet por linha, ou importe de um arquivo:",
+                            ))
+                            .size(12.5)
+                            .color(pal.text_2),
+                        );
+                        ui.add_space(8.0);
+                        ui.add(
+                            egui::TextEdit::multiline(&mut self.batch_text_input)
+                                .desired_rows(7)
+                                .desired_width(f32::INFINITY)
+                                .hint_text("https://example.com/video1.mp4\nhttps://example.com/video2.mp4"),
+                        );
+                        ui.add_space(8.0);
+                        ui.horizontal(|ui| {
+                            if theme::tool_button(
+                                ui,
+                                Some(Icon::FolderOpen),
+                                lang.pick("Import .txt / .m3u", "Importar .txt / .m3u"),
+                                false,
+                                pal,
                             )
                             .clicked()
-                        {
-                            let id = self.next_id;
-                            self.next_id += 1;
-                            let delay_sec = (self.sched_delay_minutes as u64) * 60;
-                            let prof_name = if self.selected_profile_idx > 0 {
-                                self.profiles
-                                    .get(self.selected_profile_idx - 1)
-                                    .map(|p| p.name.clone())
-                                    .unwrap_or_default()
-                            } else {
-                                String::new()
-                            };
-                            self.scheduled_items.push(ScheduledDownload {
-                                id,
-                                url: self.sched_url_input.trim().to_string(),
-                                title: self.sched_url_input.trim().to_string(),
-                                scheduled_in_seconds: delay_sec,
-                                fire_at_epoch_sec: backend::now_epoch_secs() + delay_sec,
-                                recurrence: self.sched_recurrence.clone(),
-                                audio_only: self.sched_audio_only,
-                                profile_name: prof_name,
-                                save_path: self.settings.default_save_path.clone(),
-                                status: "pending".into(),
-                            });
-                            backend::save_scheduled(&self.scheduled_items);
-                            self.show_toast("Download scheduled.");
-                            close_modal = true;
-                        }
-                        if theme::tool_button(ui, None, "Cancel", false, pal).clicked() {
-                            close_modal = true;
-                        }
-                    });
-                }
-                ModalKind::ScheduledList => {
-                    if self.scheduled_items.is_empty() {
-                        ui.label(
-                            egui::RichText::new("No scheduled downloads yet.")
+                            {
+                                if let Some(path) = rfd::FileDialog::new()
+                                    .add_filter("URL lists", &["txt", "m3u", "csv"])
+                                    .pick_file()
+                                {
+                                    if let Ok(content) = std::fs::read_to_string(path) {
+                                        self.batch_text_input = content;
+                                    }
+                                }
+                            }
+                            ui.checkbox(
+                                &mut self.batch_audio_only,
+                                lang.pick("Extract audio only (MP3)", "Extrair somente audio (MP3)"),
+                            );
+                        });
+                        let urls: Vec<String> = self
+                            .batch_text_input
+                            .lines()
+                            .map(str::trim)
+                            .filter(|l| {
+                                l.starts_with("http://")
+                                    || l.starts_with("https://")
+                                    || l.starts_with("magnet:?")
+                            })
+                            .map(str::to_string)
+                            .collect();
+                        ui.add_space(10.0);
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "{} {}",
+                                    urls.len(),
+                                    lang.pick("valid link(s) detected", "link(s) valido(s) detectado(s)")
+                                ))
+                                .size(12.0)
                                 .color(pal.text_2),
+                            );
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if ui
+                                    .add_enabled(
+                                        !urls.is_empty(),
+                                        egui::Button::new(
+                                            egui::RichText::new(format!(
+                                                "{} ({})",
+                                                lang.pick("Queue downloads", "Enfileirar downloads"),
+                                                urls.len()
+                                            ))
+                                            .color(Color32::WHITE)
+                                            .strong(),
+                                        )
+                                        .fill(pal.accent)
+                                        .min_size(Vec2::new(150.0, 36.0)),
+                                    )
+                                    .clicked()
+                                {
+                                    let cap = if self.settings.license_tier == "free" {
+                                        10usize
+                                    } else {
+                                        urls.len()
+                                    };
+                                    let ao = self.batch_audio_only;
+                                    for u in urls.into_iter().take(cap) {
+                                        self.enqueue_download(&u, ao, None);
+                                    }
+                                    self.batch_text_input.clear();
+                                    self.navigate_to(AppModule::Downloader);
+                                    close_modal = true;
+                                }
+                                if theme::tool_button(
+                                    ui,
+                                    None,
+                                    lang.pick("Cancel", "Cancelar"),
+                                    false,
+                                    pal,
+                                )
+                                .clicked()
+                                {
+                                    close_modal = true;
+                                }
+                            });
+                        });
+                    }
+                    ModalKind::ScheduleNew => {
+                        ui.label(lang.pick("URL to schedule:", "URL para agendar:"));
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.sched_url_input)
+                                .desired_width(f32::INFINITY)
+                                .hint_text("https://..."),
                         );
-                    } else {
-                        let mut fire_now_id = None;
-                        let mut remove_id = None;
-                        egui::ScrollArea::vertical()
-                            .max_height(260.0)
-                            .show(ui, |ui| {
-                                for item in &mut self.scheduled_items {
-                                    egui::Frame::NONE
-                                        .fill(pal.surface)
-                                        .corner_radius(CornerRadius::same(8))
-                                        .inner_margin(Margin::same(10))
-                                        .show(ui, |ui| {
-                                            ui.horizontal(|ui| {
-                                                ui.vertical(|ui| {
-                                                    ui.label(
-                                                        egui::RichText::new(&item.title).strong(),
-                                                    );
-                                                    ui.label(
-                                                        egui::RichText::new(format!(
-                                                            "{} · status: {}",
-                                                            item.recurrence, item.status
-                                                        ))
-                                                        .size(11.0)
-                                                        .color(pal.text_2),
-                                                    );
-                                                });
-                                                ui.with_layout(
-                                                    egui::Layout::right_to_left(egui::Align::Center),
-                                                    |ui| {
-                                                        if theme::tool_button(
-                                                            ui,
-                                                            Some(Icon::Trash),
-                                                            "Remove",
-                                                            false,
-                                                            pal,
-                                                        )
-                                                        .clicked()
-                                                        {
-                                                            remove_id = Some(item.id);
-                                                        }
-                                                        if item.status == "pending"
-                                                            && theme::tool_button(
+                        ui.add_space(8.0);
+                        ui.horizontal(|ui| {
+                            ui.label(lang.pick("Start after (minutes):", "Iniciar apos (minutos):"));
+                            ui.add(
+                                egui::DragValue::new(&mut self.sched_delay_minutes).range(1..=1440),
+                            );
+                            ui.add_space(12.0);
+                            ui.label(lang.pick("Recurrence:", "Recorrencia:"));
+                            egui::ComboBox::from_id_salt("sched_rec_cb")
+                                .selected_text(&self.sched_recurrence)
+                                .show_ui(ui, |ui| {
+                                    ui.selectable_value(
+                                        &mut self.sched_recurrence,
+                                        "once".into(),
+                                        lang.pick("Once", "Uma vez"),
+                                    );
+                                    ui.selectable_value(
+                                        &mut self.sched_recurrence,
+                                        "daily".into(),
+                                        lang.pick("Daily", "Diario"),
+                                    );
+                                    ui.selectable_value(
+                                        &mut self.sched_recurrence,
+                                        "weekly".into(),
+                                        lang.pick("Weekly", "Semanal"),
+                                    );
+                                });
+                        });
+                        ui.add_space(6.0);
+                        ui.checkbox(
+                            &mut self.sched_audio_only,
+                            lang.pick("Download as audio only (MP3)", "Baixar somente audio (MP3)"),
+                        );
+                        ui.add_space(12.0);
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui
+                                .add_enabled(
+                                    !self.sched_url_input.trim().is_empty(),
+                                    egui::Button::new(
+                                        egui::RichText::new(lang.pick("Schedule", "Agendar"))
+                                            .color(Color32::WHITE)
+                                            .strong(),
+                                    )
+                                    .fill(pal.accent)
+                                    .min_size(Vec2::new(110.0, 36.0)),
+                                )
+                                .clicked()
+                            {
+                                let id = self.next_id;
+                                self.next_id += 1;
+                                let delay_sec = (self.sched_delay_minutes as u64) * 60;
+                                let prof_name = if self.selected_profile_idx > 0 {
+                                    self.profiles
+                                        .get(self.selected_profile_idx - 1)
+                                        .map(|p| p.name.clone())
+                                        .unwrap_or_default()
+                                } else {
+                                    String::new()
+                                };
+                                self.scheduled_items.push(ScheduledDownload {
+                                    id,
+                                    url: self.sched_url_input.trim().to_string(),
+                                    title: self.sched_url_input.trim().to_string(),
+                                    scheduled_in_seconds: delay_sec,
+                                    fire_at_epoch_sec: backend::now_epoch_secs() + delay_sec,
+                                    recurrence: self.sched_recurrence.clone(),
+                                    audio_only: self.sched_audio_only,
+                                    profile_name: prof_name,
+                                    save_path: self.settings.default_save_path.clone(),
+                                    status: "pending".into(),
+                                });
+                                backend::save_scheduled(&self.scheduled_items);
+                                self.show_toast(lang.pick(
+                                    "Download scheduled.",
+                                    "Download agendado.",
+                                ));
+                                close_modal = true;
+                            }
+                            if theme::tool_button(
+                                ui,
+                                None,
+                                lang.pick("Cancel", "Cancelar"),
+                                false,
+                                pal,
+                            )
+                            .clicked()
+                            {
+                                close_modal = true;
+                            }
+                        });
+                    }
+                    ModalKind::ScheduledList => {
+                        if self.scheduled_items.is_empty() {
+                            ui.label(
+                                egui::RichText::new(lang.pick(
+                                    "No scheduled downloads yet.",
+                                    "Nenhum download agendado ainda.",
+                                ))
+                                .color(pal.text_2),
+                            );
+                        } else {
+                            let mut fire_now_id = None;
+                            let mut remove_id = None;
+                            egui::ScrollArea::vertical()
+                                .max_height(260.0)
+                                .show(ui, |ui| {
+                                    for item in &mut self.scheduled_items {
+                                        egui::Frame::NONE
+                                            .fill(pal.surface)
+                                            .corner_radius(CornerRadius::same(8))
+                                            .inner_margin(Margin::same(10))
+                                            .show(ui, |ui| {
+                                                ui.horizontal(|ui| {
+                                                    ui.vertical(|ui| {
+                                                        ui.label(
+                                                            egui::RichText::new(&item.title).strong(),
+                                                        );
+                                                        ui.label(
+                                                            egui::RichText::new(format!(
+                                                                "{} - status: {}",
+                                                                item.recurrence, item.status
+                                                            ))
+                                                            .size(11.0)
+                                                            .color(pal.text_2),
+                                                        );
+                                                    });
+                                                    ui.with_layout(
+                                                        egui::Layout::right_to_left(
+                                                            egui::Align::Center,
+                                                        ),
+                                                        |ui| {
+                                                            if theme::tool_button(
                                                                 ui,
-                                                                Some(Icon::Play),
-                                                                "Fire now",
+                                                                Some(Icon::Trash),
+                                                                lang.pick("Remove", "Remover"),
                                                                 false,
                                                                 pal,
                                                             )
                                                             .clicked()
-                                                        {
-                                                            fire_now_id = Some(item.id);
-                                                        }
-                                                    },
-                                                );
+                                                            {
+                                                                remove_id = Some(item.id);
+                                                            }
+                                                            if item.status == "pending"
+                                                                && theme::tool_button(
+                                                                    ui,
+                                                                    Some(Icon::Play),
+                                                                    lang.pick("Fire now", "Iniciar agora"),
+                                                                    false,
+                                                                    pal,
+                                                                )
+                                                                .clicked()
+                                                            {
+                                                                fire_now_id = Some(item.id);
+                                                            }
+                                                        },
+                                                    );
+                                                });
                                             });
-                                        });
-                                    ui.add_space(4.0);
+                                        ui.add_space(4.0);
+                                    }
+                                });
+                            if let Some(fid) = fire_now_id {
+                                if let Some(it) =
+                                    self.scheduled_items.iter_mut().find(|s| s.id == fid)
+                                {
+                                    let u = it.url.clone();
+                                    let ao = it.audio_only;
+                                    let p = if it.profile_name.is_empty() {
+                                        None
+                                    } else {
+                                        Some(it.profile_name.clone())
+                                    };
+                                    it.status = "done".into();
+                                    backend::save_scheduled(&self.scheduled_items);
+                                    self.enqueue_download(&u, ao, p);
                                 }
-                            });
-                        if let Some(fid) = fire_now_id {
-                            if let Some(it) =
-                                self.scheduled_items.iter_mut().find(|s| s.id == fid)
-                            {
-                                let u = it.url.clone();
-                                let ao = it.audio_only;
-                                let p = if it.profile_name.is_empty() {
-                                    None
-                                } else {
-                                    Some(it.profile_name.clone())
-                                };
-                                it.status = "done".into();
+                            }
+                            if let Some(rid) = remove_id {
+                                self.scheduled_items.retain(|s| s.id != rid);
                                 backend::save_scheduled(&self.scheduled_items);
-                                self.enqueue_download(&u, ao, p);
                             }
                         }
-                        if let Some(rid) = remove_id {
-                            self.scheduled_items.retain(|s| s.id != rid);
-                            backend::save_scheduled(&self.scheduled_items);
-                        }
-                    }
-                    ui.add_space(12.0);
-                    ui.horizontal(|ui| {
-                        if theme::tool_button(ui, Some(Icon::Clock), "Add scheduled URL", false, pal)
+                        ui.add_space(12.0);
+                        ui.horizontal(|ui| {
+                            if theme::tool_button(
+                                ui,
+                                Some(Icon::Clock),
+                                lang.pick("Add scheduled URL", "Agendar nova URL"),
+                                false,
+                                pal,
+                            )
                             .clicked()
-                        {
-                            self.sched_url_input = self.url_input.clone();
-                            self.active_modal = Some(ModalKind::ScheduleNew);
+                            {
+                                self.sched_url_input = self.url_input.clone();
+                                self.active_modal = Some(ModalKind::ScheduleNew);
+                            }
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if theme::tool_button(
+                                    ui,
+                                    None,
+                                    lang.pick("Close", "Fechar"),
+                                    true,
+                                    pal,
+                                )
+                                .clicked()
+                                {
+                                    close_modal = true;
+                                }
+                            });
+                        });
+                    }
+                    ModalKind::Diagnostics => {
+                        let save_writable =
+                            std::fs::create_dir_all(&self.settings.default_save_path).is_ok();
+                        let sample_ws =
+                            b"{\"event\":\"share:ready\",\"protocol\":\"ws-v13\",\"utf8\":true}";
+                        let mask_key = [0x37, 0xfa, 0x21, 0x3d];
+                        let mut framed = backend::ws_mask_frame(sample_ws, mask_key);
+                        backend::ws_unmask_in_place(&mut framed, mask_key);
+                        let ws_codec_ok =
+                            framed.as_slice() == sample_ws && backend::ws_is_valid_utf8(&framed);
+                        let mut utp_probe = backend::UtpSessionState::new_connect(0x4100, 1500);
+                        let syn_hdr = utp_probe.build_syn_packet();
+                        let utp_detail = format!(
+                            "SYN {}B - pkt {}B - LEDBAT {}ms - RTO {}ms - MTU floor {}B",
+                            syn_hdr.len(),
+                            utp_probe.packet_size,
+                            backend::UTP_LEDBAT_TARGET_DELAY_US / 1000,
+                            utp_probe.rto_timeout_ms,
+                            backend::UTP_MTU_FLOOR_BYTES
+                        );
+                        let model_present =
+                            backend::resolve_whisper_model_path(&self.settings.whisper_model_size)
+                                .is_some();
+                        let whisper_detail = format!(
+                            "CLI: {} | ggml-{}.bin: {}",
+                            if self.runtime_tools.whisper_path.is_some() {
+                                "OK"
+                            } else {
+                                lang.pick("not in bin/", "ausente em bin/")
+                            },
+                            self.settings.whisper_model_size,
+                            if model_present {
+                                "OK"
+                            } else {
+                                lang.pick("missing", "ausente")
+                            }
+                        );
+                        let aria_detail = if self.runtime_tools.aria2c_path.is_some() {
+                            self.runtime_tools.aria2c_version.clone()
+                        } else {
+                            lang.pick(
+                                "Optional - place aria2c in bin/ or PATH for magnet torrents",
+                                "Opcional - coloque aria2c em bin/ ou PATH para torrents magnet",
+                            )
+                            .into()
+                        };
+                        let disp_save = self.display_save_path();
+
+                        for (label, ok, detail) in [
+                            (
+                                lang.pick("FFmpeg media engine", "Motor de midia FFmpeg"),
+                                self.runtime_tools.ffmpeg_path.is_some(),
+                                if self.runtime_tools.ffmpeg_path.is_some() {
+                                    self.runtime_tools.ffmpeg_version.as_str()
+                                } else {
+                                    lang.pick("Not detected in bin/ or PATH", "Nao detectado em bin/ ou PATH")
+                                },
+                            ),
+                            (
+                                lang.pick("yt-dlp video site extractor", "Extrator de sites yt-dlp"),
+                                self.runtime_tools.ytdlp_path.is_some(),
+                                if self.runtime_tools.ytdlp_path.is_some() {
+                                    self.runtime_tools.ytdlp_version.as_str()
+                                } else {
+                                    lang.pick(
+                                        "Not installed - click 1-Click Install below",
+                                        "Nao instalado - clique em Instalar em 1-Clique abaixo",
+                                    )
+                                },
+                            ),
+                            (
+                                lang.pick("Whisper speech transcription", "Transcricao de voz Whisper"),
+                                self.runtime_tools.whisper_path.is_some() && model_present,
+                                whisper_detail.as_str(),
+                            ),
+                            (
+                                lang.pick("aria2c BitTorrent engine", "Motor BitTorrent aria2c"),
+                                self.runtime_tools.aria2c_path.is_some(),
+                                aria_detail.as_str(),
+                            ),
+                            (
+                                lang.pick("uTP LEDBAT & WebSocket engines", "Motores nativos uTP LEDBAT e WebSocket"),
+                                ws_codec_ok,
+                                utp_detail.as_str(),
+                            ),
+                            (
+                                lang.pick("Save folder writable", "Pasta de destino gravavel"),
+                                save_writable,
+                                disp_save.as_str(),
+                            ),
+                        ] {
+                            egui::Frame::NONE
+                                .fill(pal.surface)
+                                .corner_radius(CornerRadius::same(8))
+                                .inner_margin(Margin::same(9))
+                                .show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    ui.horizontal(|ui| {
+                                        let col = if ok { pal.success } else { pal.warning };
+                                        let (ic_r, _) =
+                                            ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+                                        icons::paint_icon(
+                                            ui.painter(),
+                                            ic_r,
+                                            if ok { Icon::Check } else { Icon::Info },
+                                            14.0,
+                                            col,
+                                        );
+                                        ui.add_space(4.0);
+                                        ui.vertical(|ui| {
+                                            ui.label(egui::RichText::new(label).strong());
+                                            ui.label(
+                                                egui::RichText::new(detail)
+                                                    .size(11.0)
+                                                    .color(pal.text_2),
+                                            );
+                                        });
+                                    });
+                                });
+                            ui.add_space(5.0);
                         }
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if theme::tool_button(ui, None, "Close", true, pal).clicked() {
+
+                        ui.add_space(6.0);
+                        ui.horizontal(|ui| {
+                            if self.runtime_tools.ytdlp_path.is_none() {
+                                if ui
+                                    .add_enabled(
+                                        !self.ytdlp_installing,
+                                        egui::Button::new(
+                                            egui::RichText::new(if self.ytdlp_installing {
+                                                lang.pick("Installing yt-dlp...", "Instalando yt-dlp...")
+                                            } else {
+                                                lang.pick(
+                                                    "Install yt-dlp Engine (1-Click)",
+                                                    "Instalar Motor yt-dlp (1-Clique)",
+                                                )
+                                            })
+                                            .color(Color32::WHITE)
+                                            .strong(),
+                                        )
+                                        .fill(pal.accent)
+                                        .corner_radius(CornerRadius::same(8)),
+                                    )
+                                    .clicked()
+                                {
+                                    self.start_ytdlp_one_click_install();
+                                }
+                            }
+                            if theme::tool_button(
+                                ui,
+                                Some(Icon::Refresh),
+                                lang.pick("Re-scan bin/ & PATH", "Reescanear bin/ e PATH"),
+                                false,
+                                pal,
+                            )
+                            .clicked()
+                            {
+                                self.runtime_tools = backend::probe_runtime_tools();
+                                self.refresh_devices();
+                            }
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if theme::tool_button(
+                                    ui,
+                                    None,
+                                    lang.pick("Close", "Fechar"),
+                                    true,
+                                    pal,
+                                )
+                                .clicked()
+                                {
+                                    close_modal = true;
+                                }
+                            });
+                        });
+                    }
+                    ModalKind::NetworkTest => {
+                        ui.label(&self.net_test_status);
+                        ui.add_space(12.0);
+                        ui.horizontal(|ui| {
+                            if ui
+                                .add_enabled(
+                                    !self.net_test_running,
+                                    egui::Button::new(
+                                        egui::RichText::new(if self.net_test_running {
+                                            lang.pick("Testing...", "Testando...")
+                                        } else {
+                                            lang.pick("Run Test", "Executar Teste")
+                                        })
+                                        .color(Color32::WHITE)
+                                        .strong(),
+                                    )
+                                    .fill(pal.accent)
+                                    .min_size(Vec2::new(120.0, 34.0)),
+                                )
+                                .clicked()
+                            {
+                                self.net_test_running = true;
+                                self.net_test_status = lang
+                                    .pick(
+                                        "Testing HTTPS reachability...",
+                                        "Testando conectividade HTTPS...",
+                                    )
+                                    .into();
+                                backend::spawn_network_test(lang, self.worker_tx.clone());
+                            }
+                            if theme::tool_button(
+                                ui,
+                                None,
+                                lang.pick("Close", "Fechar"),
+                                false,
+                                pal,
+                            )
+                            .clicked()
+                            {
                                 close_modal = true;
                             }
                         });
-                    });
-                }
-                ModalKind::Diagnostics => {
-                    let save_writable = std::fs::create_dir_all(&self.settings.default_save_path).is_ok();
-                    let sample_ws = b"{\"event\":\"share:ready\",\"protocol\":\"ws-v13\",\"utf8\":true}";
-                    let mask_key = [0x37, 0xfa, 0x21, 0x3d];
-                    let mut framed = backend::ws_mask_frame(sample_ws, mask_key);
-                    backend::ws_unmask_in_place(&mut framed, mask_key);
-                    let ws_codec_ok =
-                        framed.as_slice() == sample_ws && backend::ws_is_valid_utf8(&framed);
-                    let mut utp_probe = backend::UtpSessionState::new_connect(0x4100, 1500);
-                    let syn_hdr = utp_probe.build_syn_packet();
-                    let utp_detail = format!(
-                        "SYN {}B · pkt {}B · LEDBAT {}ms · RTO {}ms · MTU floor {}B",
-                        syn_hdr.len(),
-                        utp_probe.packet_size,
-                        backend::UTP_LEDBAT_TARGET_DELAY_US / 1000,
-                        utp_probe.rto_timeout_ms,
-                        backend::UTP_MTU_FLOOR_BYTES
-                    );
-                    let whisper_defaults = backend::WhisperDecoderParams::from_native_defaults();
-                    let whisper_detail = if self.runtime_tools.whisper_path.is_some() {
-                        self.runtime_tools.whisper_version.clone()
-                    } else {
-                        format!(
-                            "Built-in sidecar fallback (threads={} · beam={} · wt={:.2} · et={:.2})",
-                            whisper_defaults.threads,
-                            whisper_defaults.beam_size,
-                            whisper_defaults.word_thold,
-                            whisper_defaults.entropy_thold
-                        )
-                    };
-                    for (label, ok, detail) in [
-                        (
-                            "FFmpeg media engine",
-                            self.runtime_tools.ffmpeg_path.is_some(),
-                            if self.runtime_tools.ffmpeg_path.is_some() {
-                                self.runtime_tools.ffmpeg_version.as_str()
-                            } else {
-                                "Not detected on PATH"
-                            },
-                        ),
-                        (
-                            "yt-dlp site extractor",
-                            self.runtime_tools.ytdlp_path.is_some(),
-                            if self.runtime_tools.ytdlp_path.is_some() {
-                                self.runtime_tools.ytdlp_version.as_str()
-                            } else {
-                                "Not installed — using direct HTTP stream engine"
-                            },
-                        ),
-                        (
-                            "Whisper transcription decoder",
-                            self.runtime_tools.whisper_path.is_some(),
-                            whisper_detail.as_str(),
-                        ),
-                        (
-                            "uTP LEDBAT & WebSocket frame engines",
-                            ws_codec_ok,
-                            utp_detail.as_str(),
-                        ),
-                        (
-                            "Default save folder writable",
-                            save_writable,
-                            self.settings.default_save_path.as_str(),
-                        ),
-                    ] {
-                        egui::Frame::NONE
-                            .fill(pal.surface)
-                            .corner_radius(CornerRadius::same(8))
-                            .inner_margin(Margin::same(10))
-                            .show(ui, |ui| {
-                                ui.set_width(ui.available_width());
-                                ui.horizontal(|ui| {
-                                    let col = if ok { pal.success } else { pal.warning };
-                                    ui.label(
-                                        egui::RichText::new(if ok { "OK" } else { "OPTIONAL" })
-                                            .strong()
-                                            .color(col),
-                                    );
-                                    ui.add_space(6.0);
-                                    ui.vertical(|ui| {
-                                        ui.label(egui::RichText::new(label).strong());
-                                        ui.label(
-                                            egui::RichText::new(detail)
-                                                .size(11.0)
-                                                .color(pal.text_2),
-                                        );
-                                    });
-                                });
-                            });
-                        ui.add_space(6.0);
                     }
-                    ui.add_space(8.0);
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if theme::tool_button(ui, None, "Close", true, pal).clicked() {
-                            close_modal = true;
-                        }
-                    });
-                }
-                ModalKind::NetworkTest => {
-                    ui.label(&self.net_test_status);
-                    ui.add_space(12.0);
-                    ui.horizontal(|ui| {
-                        if ui
-                            .add_enabled(
-                                !self.net_test_running,
-                                egui::Button::new(
-                                    egui::RichText::new(if self.net_test_running {
-                                        "Testing…"
-                                    } else {
-                                        "Run Test"
-                                    })
-                                    .color(Color32::WHITE)
-                                    .strong(),
-                                )
-                                .fill(pal.accent)
-                                .min_size(Vec2::new(110.0, 34.0)),
-                            )
-                            .clicked()
-                        {
-                            self.net_test_running = true;
-                            self.net_test_status = "Testing HTTPS reachability…".into();
-                            backend::spawn_network_test(self.worker_tx.clone());
-                        }
-                        if theme::tool_button(ui, None, "Close", false, pal).clicked() {
-                            close_modal = true;
-                        }
-                    });
-                }
-                ModalKind::QrShare(target) => {
-                    let valid_utf8 = backend::ws_is_valid_utf8(target.as_bytes());
-                    let masked_token = backend::ws_mask_frame(target.as_bytes(), [0x5a, 0xa5, 0x3c, 0xc3]);
-                    ui.label("Local network share target:");
-                    ui.label(egui::RichText::new(&target).size(12.0).color(pal.accent_light));
-                    ui.label(
-                        egui::RichText::new(format!(
-                            "WebSocket frame ready ({}B masked · UTF-8 valid: {})",
-                            masked_token.len(),
-                            if valid_utf8 { "yes" } else { "no" }
-                        ))
-                        .size(11.0)
-                        .color(pal.text_2),
-                    );
-                    ui.add_space(10.0);
-                    // Draw a clean deterministic geometric QR matrix placeholder
-                    ui.vertical_centered(|ui| {
-                        let (qr_rect, _) = ui.allocate_exact_size(Vec2::splat(132.0), Sense::hover());
-                        ui.painter()
-                            .rect_filled(qr_rect, CornerRadius::same(8), Color32::WHITE);
-                        let cell = 10.0;
-                        let origin = qr_rect.min + Vec2::splat(11.0);
-                        for row in 0..11 {
-                            for col in 0..11 {
-                                let finder = (row < 3 && col < 3)
-                                    || (row < 3 && col >= 8)
-                                    || (row >= 8 && col < 3);
-                                let hash_bit = ((row * 31 + col * 17 + target.len()) % 3) == 0;
-                                if finder || hash_bit {
-                                    let r = Rect::from_min_size(
-                                        origin + Vec2::new(col as f32 * cell, row as f32 * cell),
-                                        Vec2::splat(cell - 1.0),
-                                    );
-                                    ui.painter().rect_filled(
-                                        r,
-                                        CornerRadius::same(1),
-                                        Color32::from_rgb(20, 19, 32),
-                                    );
+                    ModalKind::QrShare(target) => {
+                        let valid_utf8 = backend::ws_is_valid_utf8(target.as_bytes());
+                        let masked_token =
+                            backend::ws_mask_frame(target.as_bytes(), [0x5a, 0xa5, 0x3c, 0xc3]);
+                        ui.label(lang.pick(
+                            "Local network share target:",
+                            "Destino de compartilhamento na rede local:",
+                        ));
+                        ui.label(egui::RichText::new(&target).size(12.0).color(pal.accent_light));
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "WebSocket frame ready ({}B masked - UTF-8 valid: {})",
+                                masked_token.len(),
+                                if valid_utf8 { "yes" } else { "no" }
+                            ))
+                            .size(11.0)
+                            .color(pal.text_2),
+                        );
+                        ui.add_space(10.0);
+                        ui.vertical_centered(|ui| {
+                            let (qr_rect, _) =
+                                ui.allocate_exact_size(Vec2::splat(132.0), Sense::hover());
+                            ui.painter()
+                                .rect_filled(qr_rect, CornerRadius::same(8), Color32::WHITE);
+                            let cell = 10.0;
+                            let origin = qr_rect.min + Vec2::splat(11.0);
+                            for row in 0..11 {
+                                for col in 0..11 {
+                                    let finder = (row < 3 && col < 3)
+                                        || (row < 3 && col >= 8)
+                                        || (row >= 8 && col < 3);
+                                    let hash_bit =
+                                        ((row * 31 + col * 17 + target.len()) % 3) == 0;
+                                    if finder || hash_bit {
+                                        let r = Rect::from_min_size(
+                                            origin
+                                                + Vec2::new(col as f32 * cell, row as f32 * cell),
+                                            Vec2::splat(cell - 1.0),
+                                        );
+                                        ui.painter().rect_filled(
+                                            r,
+                                            CornerRadius::same(1),
+                                            Color32::from_rgb(20, 19, 32),
+                                        );
+                                    }
                                 }
                             }
-                        }
-                    });
-                    ui.add_space(10.0);
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if theme::tool_button(ui, None, "Close", true, pal).clicked() {
-                            close_modal = true;
-                        }
-                    });
-                }
-                ModalKind::CastTo(item_name) => {
-                    ui.label(format!("Searching LAN for DLNA / UPnP renderers for \"{item_name}\"…"));
-                    ui.add_space(8.0);
-                    ui.label(
-                        egui::RichText::new(
-                            "Ensure your Smart TV or speaker is connected to the same local Wi-Fi network.",
-                        )
-                        .size(12.0)
-                        .color(pal.text_2),
-                    );
-                    ui.add_space(12.0);
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if theme::tool_button(ui, None, "Close", true, pal).clicked() {
-                            close_modal = true;
-                        }
-                    });
-                }
-                ModalKind::CloseConfirm => {
-                    ui.label("Are you sure you want to quit Media Catcher Studio?");
-                    ui.add_space(14.0);
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui
-                            .add(
-                                egui::Button::new(
-                                    egui::RichText::new("Quit").color(Color32::WHITE).strong(),
-                                )
-                                .fill(pal.danger)
-                                .min_size(Vec2::new(90.0, 34.0)),
+                        });
+                        ui.add_space(10.0);
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if theme::tool_button(
+                                ui,
+                                None,
+                                lang.pick("Close", "Fechar"),
+                                true,
+                                pal,
                             )
                             .clicked()
-                        {
-                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                        }
-                        if theme::tool_button(ui, None, "Keep running", false, pal).clicked() {
-                            close_modal = true;
-                        }
-                    });
+                            {
+                                close_modal = true;
+                            }
+                        });
+                    }
+                    ModalKind::CastTo(item_name) => {
+                        ui.horizontal(|ui| {
+                            let (badge_r, _) =
+                                ui.allocate_exact_size(Vec2::splat(32.0), Sense::hover());
+                            ui.painter()
+                                .circle_filled(badge_r.center(), 16.0, pal.module_cast);
+                            icons::paint_icon(
+                                ui.painter(),
+                                badge_r,
+                                Icon::Cast,
+                                17.0,
+                                Color32::WHITE,
+                            );
+                            ui.add_space(6.0);
+                            ui.label(format!(
+                                "{} \"{item_name}\"...",
+                                lang.pick(
+                                    "Searching LAN for DLNA / UPnP renderers for",
+                                    "Procurando dispositivos DLNA / UPnP na rede para"
+                                )
+                            ));
+                        });
+                        ui.add_space(8.0);
+                        ui.label(
+                            egui::RichText::new(lang.pick(
+                                "Ensure your Smart TV or speaker is connected to the same local Wi-Fi network.",
+                                "Verifique se sua Smart TV ou caixa de som esta conectada na mesma rede Wi-Fi local.",
+                            ))
+                            .size(12.0)
+                            .color(pal.text_2),
+                        );
+                        ui.add_space(12.0);
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if theme::tool_button(
+                                ui,
+                                None,
+                                lang.pick("Close", "Fechar"),
+                                true,
+                                pal,
+                            )
+                            .clicked()
+                            {
+                                close_modal = true;
+                            }
+                        });
+                    }
+                    ModalKind::CloseConfirm => {
+                        ui.label(lang.pick(
+                            "Are you sure you want to quit Media Catcher Studio?",
+                            "Tem certeza de que deseja fechar o Media Catcher Studio?",
+                        ));
+                        ui.add_space(14.0);
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        egui::RichText::new(lang.pick("Quit", "Sair"))
+                                            .color(Color32::WHITE)
+                                            .strong(),
+                                    )
+                                    .fill(pal.danger)
+                                    .min_size(Vec2::new(90.0, 34.0)),
+                                )
+                                .clicked()
+                            {
+                                self.allow_immediate_close = true;
+                                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                            }
+                            if theme::tool_button(
+                                ui,
+                                None,
+                                lang.pick("Keep running", "Continuar aberto"),
+                                false,
+                                pal,
+                            )
+                            .clicked()
+                            {
+                                close_modal = true;
+                            }
+                        });
+                    }
                 }
-            }
-        });
+            });
 
         if close_modal {
             self.active_modal = None;
@@ -1956,14 +2708,14 @@ impl MediaCatcherApp {
         let Some((ref text, when)) = self.toast_message else {
             return;
         };
-        if when.elapsed() > Duration::from_secs(4) {
+        if when.elapsed() > Duration::from_secs(5) {
             self.toast_message = None;
             return;
         }
         let screen = ctx.screen_rect();
         egui::Area::new(egui::Id::new("toast_banner"))
             .order(egui::Order::Tooltip)
-            .fixed_pos(Pos2::new(screen.right() - 360.0, screen.bottom() - 72.0))
+            .fixed_pos(Pos2::new(screen.right() - 380.0, screen.bottom() - 74.0))
             .show(ctx, |ui| {
                 egui::Frame::NONE
                     .fill(pal.card)
@@ -1971,7 +2723,7 @@ impl MediaCatcherApp {
                     .inner_margin(Margin::symmetric(14, 10))
                     .stroke(Stroke::new(1.0_f32, pal.accent))
                     .show(ui, |ui| {
-                        ui.set_max_width(330.0);
+                        ui.set_max_width(350.0);
                         ui.label(egui::RichText::new(text).size(12.5).color(pal.text));
                     });
             });
@@ -1990,8 +2742,10 @@ impl MediaCatcherApp {
             ui.painter()
                 .rect_filled(rect, CornerRadius::same(6), pal.hover_bg);
         }
-        let ic_rect =
-            Rect::from_center_size(Pos2::new(rect.left() + 18.0, rect.center().y), Vec2::splat(18.0));
+        let ic_rect = Rect::from_center_size(
+            Pos2::new(rect.left() + 18.0, rect.center().y),
+            Vec2::splat(18.0),
+        );
         icons::paint_icon(ui.painter(), ic_rect, icon, 17.0, pal.text);
         let galley = ui.painter().layout_no_wrap(
             label.to_string(),
@@ -2022,8 +2776,10 @@ impl MediaCatcherApp {
             ui.painter()
                 .rect_filled(rect, CornerRadius::same(6), pal.hover_bg);
         }
-        let ic_rect =
-            Rect::from_center_size(Pos2::new(rect.left() + 20.0, rect.center().y), Vec2::splat(20.0));
+        let ic_rect = Rect::from_center_size(
+            Pos2::new(rect.left() + 20.0, rect.center().y),
+            Vec2::splat(20.0),
+        );
         icons::paint_icon(ui.painter(), ic_rect, icon, 19.0, pal.text);
         let galley = ui.painter().layout_no_wrap(
             label.to_string(),
@@ -2041,7 +2797,6 @@ impl MediaCatcherApp {
 
 impl eframe::App for MediaCatcherApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        // 1. Check if a requested `--screenshot` image has arrived
         if let Some(target_path) = self.screenshot_target.clone() {
             let mut captured = None;
             ctx.input(|i| {
@@ -2073,7 +2828,6 @@ impl eframe::App for MediaCatcherApp {
 
         let pal = self.palette();
 
-        // 2. Render shell panels
         self.draw_top_bar(ctx, &pal);
         self.draw_status_bar(ctx, &pal);
         self.draw_left_rail(ctx, &pal);
@@ -2096,27 +2850,44 @@ impl eframe::App for MediaCatcherApp {
         self.draw_modals(ctx, &pal);
         self.draw_toast(ctx, &pal);
 
-        // 3. Keep repainting when active tasks/recordings run OR in `--screenshot` mode
         let has_live_work = self.active_recording.is_some()
-            || self
-                .downloads
-                .iter()
-                .any(|d| d.status == DownloadStatus::Downloading)
+            || self.ytdlp_installing
+            || self.whisper_downloading_model.is_some()
+            || self.downloads.iter().any(|d| {
+                matches!(
+                    d.status,
+                    DownloadStatus::Downloading | DownloadStatus::RetryPending
+                )
+            })
             || self
                 .converter_tasks
                 .iter()
                 .any(|t| matches!(t.status, TaskStatus::Starting | TaskStatus::Running));
         if has_live_work {
-            ctx.request_repaint_after(Duration::from_millis(80));
+            ctx.request_repaint_after(Duration::from_millis(100));
+        }
+
+        if self.screenshot_target.is_none()
+            && !self.allow_immediate_close
+            && self.settings.confirm_on_close
+            && has_live_work
+            && ctx.input(|i| i.viewport().close_requested())
+        {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.active_modal = Some(ModalKind::CloseConfirm);
         }
 
         if self.screenshot_target.is_some() {
             self.frame_count += 1;
             if self.frame_count >= 120 && !self.screenshot_requested {
                 self.screenshot_requested = true;
-                ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::default()));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(
+                    egui::UserData::default(),
+                ));
             } else if self.frame_count > 130 && self.frame_count % 15 == 0 {
-                ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::default()));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(
+                    egui::UserData::default(),
+                ));
             }
             ctx.request_repaint();
         }

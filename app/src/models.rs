@@ -1,3 +1,4 @@
+use crate::i18n::Lang;
 use crate::icons::Icon;
 use crate::theme::Palette;
 use egui::Color32;
@@ -27,16 +28,29 @@ impl AppModule {
 
     pub const SECONDARY: [AppModule; 2] = [AppModule::LinkHistory, AppModule::Settings];
 
-    pub fn title(self) -> &'static str {
+    pub fn title(self, lang: Lang) -> &'static str {
         match self {
-            Self::Downloader => "Downloader",
-            Self::Library => "My Library",
-            Self::Converter => "Video Converter",
-            Self::Recorder => "Screen Recorder",
-            Self::Audio => "Audio Capture",
-            Self::Device => "Device Capture",
-            Self::LinkHistory => "Link History",
-            Self::Settings => "Settings",
+            Self::Downloader => lang.pick("Downloader", "Downloads"),
+            Self::Library => lang.pick("My Library", "Biblioteca"),
+            Self::Converter => lang.pick("Video Converter", "Conversor"),
+            Self::Recorder => lang.pick("Screen Recorder", "Gravar Tela"),
+            Self::Audio => lang.pick("Audio Capture", "Audio"),
+            Self::Device => lang.pick("Device Capture", "Camera"),
+            Self::LinkHistory => lang.pick("Link History", "Historico de Links"),
+            Self::Settings => lang.pick("Settings", "Configuracoes"),
+        }
+    }
+
+    pub fn header_title(self, lang: Lang) -> &'static str {
+        match self {
+            Self::Downloader => lang.pick("Downloader", "Gerenciador de Downloads"),
+            Self::Library => lang.pick("My Library", "Minha Biblioteca"),
+            Self::Converter => lang.pick("Video Converter", "Conversor de Video"),
+            Self::Recorder => lang.pick("Screen Recorder", "Gravador de Tela"),
+            Self::Audio => lang.pick("Audio Capture", "Captura de Audio"),
+            Self::Device => lang.pick("Device Capture", "Captura de Dispositivo"),
+            Self::LinkHistory => lang.pick("Link History", "Historico de Links"),
+            Self::Settings => lang.pick("Settings", "Configuracoes"),
         }
     }
 
@@ -63,6 +77,68 @@ impl AppModule {
             Self::Device => pal.module_device,
             Self::LinkHistory | Self::Settings => pal.accent,
         }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum DownloadQuality {
+    #[default]
+    Best,
+    P1080,
+    P720,
+    P480,
+    AudioMp3_320,
+}
+
+impl DownloadQuality {
+    pub const ALL: [DownloadQuality; 5] = [
+        Self::Best,
+        Self::P1080,
+        Self::P720,
+        Self::P480,
+        Self::AudioMp3_320,
+    ];
+
+    pub fn label(self, lang: Lang) -> &'static str {
+        match self {
+            Self::Best => lang.pick("Best / 4K", "Melhor / 4K"),
+            Self::P1080 => "1080p",
+            Self::P720 => "720p",
+            Self::P480 => "480p",
+            Self::AudioMp3_320 => lang.pick("Audio Only (MP3 320k)", "Somente Audio (MP3 320k)"),
+        }
+    }
+
+    pub fn is_audio_only(self) -> bool {
+        matches!(self, Self::AudioMp3_320)
+    }
+
+    pub fn apply_ytdlp_args(self, args: &mut Vec<String>, force_audio_only: bool, community_cap_1439: bool) {
+        if force_audio_only || self.is_audio_only() {
+            args.extend([
+                "-x".to_string(),
+                "--audio-format".to_string(),
+                "mp3".to_string(),
+                "--audio-quality".to_string(),
+                "320K".to_string(),
+            ]);
+            return;
+        }
+        let selector = match self {
+            Self::Best => {
+                if community_cap_1439 {
+                    "bestvideo[height<=1439]+bestaudio/best[height<=1439]/best"
+                } else {
+                    "bestvideo+bestaudio/best"
+                }
+            }
+            Self::P1080 => "bestvideo[height<=1080]+bestaudio/best[height<=1080]/best",
+            Self::P720 => "bestvideo[height<=720]+bestaudio/best[height<=720]/best",
+            Self::P480 => "bestvideo[height<=480]+bestaudio/best[height<=480]/best",
+            Self::AudioMp3_320 => "bestaudio/best",
+        };
+        args.push("-f".to_string());
+        args.push(selector.to_string());
     }
 }
 
@@ -96,51 +172,51 @@ impl ConverterTool {
         Self::Tts,
     ];
 
-    pub fn name(self) -> &'static str {
+    pub fn name(self, lang: Lang) -> &'static str {
         match self {
-            Self::Multi => "Convert",
-            Self::Mp3 => "Extract MP3",
-            Self::Short => "Short / Reel",
-            Self::Join => "Join",
-            Self::Split => "Split",
-            Self::Resize => "Resize",
-            Self::Chroma => "Chroma Key",
-            Self::AudioTrack => "Audio Track",
-            Self::Meme => "Meme",
-            Self::Transcribe => "Transcribe",
-            Self::Tts => "Text to Speech",
+            Self::Multi => lang.pick("Convert", "Converter"),
+            Self::Mp3 => lang.pick("Extract MP3", "Extrair MP3"),
+            Self::Short => lang.pick("Short / Reel", "Short / Reel"),
+            Self::Join => lang.pick("Join", "Juntar"),
+            Self::Split => lang.pick("Split", "Cortar"),
+            Self::Resize => lang.pick("Resize", "Redimensionar"),
+            Self::Chroma => lang.pick("Chroma Key", "Chroma Key"),
+            Self::AudioTrack => lang.pick("Audio Track", "Faixa de Audio"),
+            Self::Meme => lang.pick("Meme", "Meme"),
+            Self::Transcribe => lang.pick("Transcribe", "Transcrever"),
+            Self::Tts => lang.pick("Text to Speech", "Texto em Voz"),
         }
     }
 
-    pub fn description(self) -> &'static str {
+    pub fn description(self, lang: Lang) -> &'static str {
         match self {
-            Self::Multi => "Any format -> 23+ profiles",
-            Self::Mp3 => "Rip audio track from media",
-            Self::Short => "Crop & trim for vertical video",
-            Self::Join => "Concatenate multiple clips",
-            Self::Split => "Trim a time range out of a clip",
-            Self::Resize => "Scale video to any resolution",
-            Self::Chroma => "Replace greenscreen background",
-            Self::AudioTrack => "Replace or mix audio into video",
-            Self::Meme => "Top / bottom Impact-font text",
-            Self::Transcribe => "Speech -> subtitles",
-            Self::Tts => "Generate narration audio",
+            Self::Multi => lang.pick("Any format -> 23+ profiles", "Qualquer formato -> 23+ perfis"),
+            Self::Mp3 => lang.pick("Rip audio track from media", "Extrair audio em alta qualidade"),
+            Self::Short => lang.pick("Crop & trim for vertical video", "Recortar para video vertical"),
+            Self::Join => lang.pick("Concatenate multiple clips", "Unir varios clipes em um so"),
+            Self::Split => lang.pick("Trim a time range out of a clip", "Cortar trecho por tempo"),
+            Self::Resize => lang.pick("Scale video to any resolution", "Alterar resolucao do video"),
+            Self::Chroma => lang.pick("Replace greenscreen background", "Remover fundo verde"),
+            Self::AudioTrack => lang.pick("Replace or mix audio into video", "Trocar ou mixar trilha de audio"),
+            Self::Meme => lang.pick("Top / bottom Impact-font text", "Legendas superior e inferior"),
+            Self::Transcribe => lang.pick("Speech -> subtitles", "Fala -> legendas SRT/VTT/TXT"),
+            Self::Tts => lang.pick("Generate narration audio", "Sintetizar voz falada real"),
         }
     }
 
-    pub fn empty_queue_label(self) -> &'static str {
+    pub fn empty_queue_label(self, lang: Lang) -> &'static str {
         match self {
-            Self::Multi => "No conversions yet.",
-            Self::Mp3 => "No MP3 conversions yet.",
-            Self::Short => "No shorts yet.",
-            Self::Join => "No join jobs yet.",
-            Self::Split => "No split jobs yet.",
-            Self::Resize => "No resize jobs yet.",
-            Self::Chroma => "No chroma-key jobs yet.",
-            Self::AudioTrack => "No audio-track jobs yet.",
-            Self::Meme => "No meme jobs yet.",
-            Self::Transcribe => "No transcription jobs yet.",
-            Self::Tts => "No text-to-speech jobs yet.",
+            Self::Multi => lang.pick("No conversions yet.", "Nenhuma conversao ainda."),
+            Self::Mp3 => lang.pick("No MP3 conversions yet.", "Nenhuma extracao MP3 ainda."),
+            Self::Short => lang.pick("No shorts yet.", "Nenhum short criado ainda."),
+            Self::Join => lang.pick("No join jobs yet.", "Nenhuma uniao de clipes ainda."),
+            Self::Split => lang.pick("No split jobs yet.", "Nenhum corte realizado ainda."),
+            Self::Resize => lang.pick("No resize jobs yet.", "Nenhum redimensionamento ainda."),
+            Self::Chroma => lang.pick("No chroma-key jobs yet.", "Nenhum chroma key ainda."),
+            Self::AudioTrack => lang.pick("No audio-track jobs yet.", "Nenhuma mixagem de audio ainda."),
+            Self::Meme => lang.pick("No meme jobs yet.", "Nenhum meme renderizado ainda."),
+            Self::Transcribe => lang.pick("No transcription jobs yet.", "Nenhuma transcricao ainda."),
+            Self::Tts => lang.pick("No text-to-speech jobs yet.", "Nenhuma narracao gerada ainda."),
         }
     }
 
@@ -201,16 +277,16 @@ impl SettingsTab {
         Self::License,
     ];
 
-    pub fn label(self) -> &'static str {
+    pub fn label(self, lang: Lang) -> &'static str {
         match self {
-            Self::General => "General",
-            Self::Appearance => "Appearance",
-            Self::Downloads => "Downloads",
-            Self::Network => "Network",
-            Self::Cast => "Cast",
-            Self::Telegram => "Telegram bot",
-            Self::Transcription => "Transcription",
-            Self::License => "License",
+            Self::General => lang.pick("General", "Geral"),
+            Self::Appearance => lang.pick("Appearance", "Aparencia"),
+            Self::Downloads => lang.pick("Downloads", "Downloads"),
+            Self::Network => lang.pick("Network", "Rede"),
+            Self::Cast => lang.pick("Cast", "Transmissao"),
+            Self::Telegram => lang.pick("Telegram bot", "Bot Telegram"),
+            Self::Transcription => lang.pick("Transcription", "Transcricao"),
+            Self::License => lang.pick("License", "Licenca"),
         }
     }
 
@@ -229,6 +305,7 @@ impl SettingsTab {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct AppSettings {
     pub language: String,
     pub dark_theme: bool,
@@ -237,6 +314,8 @@ pub struct AppSettings {
     pub default_save_path: String,
     pub simultaneous_downloads: u32,
     pub simultaneous_conversions: u32,
+    pub download_quality: DownloadQuality,
+    pub allow_playlist: bool,
     pub restore_session: bool,
     pub use_proxy: bool,
     pub proxy_address: String,
@@ -289,6 +368,8 @@ impl Default for AppSettings {
             default_save_path: default_dir,
             simultaneous_downloads: 4,
             simultaneous_conversions: 2,
+            download_quality: DownloadQuality::Best,
+            allow_playlist: false,
             restore_session: true,
             use_proxy: false,
             proxy_address: String::new(),
@@ -357,7 +438,13 @@ pub struct ConversionProfile {
 }
 
 impl ConversionProfile {
-    pub fn build_ffmpeg_args(&self, input_path: &str, output_path: &str, start_sec: f64, dur_sec: f64) -> Vec<String> {
+    pub fn build_ffmpeg_args(
+        &self,
+        input_path: &str,
+        output_path: &str,
+        start_sec: f64,
+        dur_sec: f64,
+    ) -> Vec<String> {
         let mut args = vec!["-y".to_string(), "-hide_banner".to_string()];
         if start_sec > 0.0 {
             args.push("-ss".into());
@@ -447,6 +534,117 @@ impl ConversionProfile {
     }
 }
 
+pub fn build_extract_mp3_args(
+    input_path: &str,
+    output_path: &str,
+    bitrate_kbps: u32,
+    normalize_loudness: bool,
+    infer_tags: bool,
+    stem: &str,
+) -> Vec<String> {
+    let mut args = vec![
+        "-y".into(),
+        "-hide_banner".into(),
+        "-i".into(),
+        input_path.into(),
+        "-vn".into(),
+        "-c:a".into(),
+        "libmp3lame".into(),
+        "-b:a".into(),
+        format!("{bitrate_kbps}k"),
+    ];
+    if normalize_loudness {
+        args.push("-af".into());
+        args.push("loudnorm=I=-14:TP=-1.5:LRA=11".into());
+    }
+    if infer_tags {
+        if let Some((artist, title)) = stem.split_once(" - ") {
+            args.extend([
+                "-metadata".into(),
+                format!("artist={}", artist.trim()),
+                "-metadata".into(),
+                format!("title={}", title.trim()),
+            ]);
+        } else {
+            args.extend(["-metadata".into(), format!("title={stem}")]);
+        }
+    }
+    args.extend(["-write_id3v1".into(), "1".into(), output_path.into()]);
+    args
+}
+
+pub fn build_short_args(
+    input_path: &str,
+    output_path: &str,
+    aspect: &str,
+    start_sec: f64,
+    dur_sec: f64,
+) -> Vec<String> {
+    let (w, h) = match aspect {
+        "1:1" => (1080, 1080),
+        "4:5" => (1080, 1350),
+        _ => (1080, 1920),
+    };
+    vec![
+        "-y".into(),
+        "-hide_banner".into(),
+        "-ss".into(),
+        start_sec.to_string(),
+        "-t".into(),
+        dur_sec.to_string(),
+        "-i".into(),
+        input_path.into(),
+        "-vf".into(),
+        format!("scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h}"),
+        "-c:a".into(),
+        "copy".into(),
+        output_path.into(),
+    ]
+}
+
+pub fn build_split_args(input_path: &str, output_path: &str, start: &str, end: &str) -> Vec<String> {
+    vec![
+        "-y".into(),
+        "-hide_banner".into(),
+        "-i".into(),
+        input_path.into(),
+        "-ss".into(),
+        start.into(),
+        "-to".into(),
+        end.into(),
+        "-c".into(),
+        "copy".into(),
+        output_path.into(),
+    ]
+}
+
+pub fn build_chroma_args(
+    fg_input: &str,
+    bg_input: &str,
+    output_path: &str,
+    hex_color: &str,
+    similarity: f32,
+) -> Vec<String> {
+    let hex = hex_color.trim_start_matches('#');
+    vec![
+        "-y".into(),
+        "-hide_banner".into(),
+        "-i".into(),
+        bg_input.into(),
+        "-i".into(),
+        fg_input.into(),
+        "-filter_complex".into(),
+        format!("[1:v]colorkey=0x{hex}:{similarity:.2}:0.1[ckout];[0:v][ckout]overlay[out]"),
+        "-map".into(),
+        "[out]".into(),
+        "-map".into(),
+        "0:a?".into(),
+        "-c:a".into(),
+        "copy".into(),
+        output_path.into(),
+    ]
+}
+
 pub fn seconds_to_timecode(sec: f64) -> String {
     let h = (sec / 3600.0).floor() as u32;
     let m = ((sec % 3600.0) / 60.0).floor() as u32;
@@ -454,7 +652,7 @@ pub fn seconds_to_timecode(sec: f64) -> String {
     format!("{h:02}:{m:02}:{s:06.3}")
 }
 
-/// All 23 built-in profiles extracted directly from `dist-electron/ipc/profiles.js`.
+/// All 23 built-in profiles extracted directly from `dist-electron/ipc/profiles.js` (ASCII-safe glyph names).
 pub fn builtin_profiles() -> Vec<ConversionProfile> {
     let v = |id: &str,
              name: &str,
@@ -498,30 +696,30 @@ pub fn builtin_profiles() -> Vec<ConversionProfile> {
     };
 
     vec![
-        v("mp4-h264-1080p", "MP4 — H.264 1080p", "High-quality 1080p video with AAC audio. The safe default.", "video", "mp4", Some("libx264"), Some("1920x1080"), Some(20), None, None, Some("medium"), Some("yuv420p"), None, Some("aac"), Some(192), Some(48000), Some(2), None, &["-movflags", "+faststart"]),
-        v("mp4-h264-720p", "MP4 — H.264 720p", "720p H.264 with AAC — small file, wide device compatibility.", "video", "mp4", Some("libx264"), Some("1280x720"), Some(22), None, None, Some("medium"), Some("yuv420p"), None, Some("aac"), Some(160), Some(48000), Some(2), None, &["-movflags", "+faststart"]),
-        v("mp4-hevc-1080p", "MP4 — H.265/HEVC 1080p", "Smaller files than H.264 at similar quality.", "video", "mp4", Some("libx265"), Some("1920x1080"), Some(24), None, None, Some("medium"), Some("yuv420p"), None, Some("aac"), Some(192), Some(48000), Some(2), None, &["-tag:v", "hvc1", "-movflags", "+faststart"]),
-        v("mp4-hevc-4k", "MP4 — H.265/HEVC 4K", "3840x2160 HDR-ready HEVC, slow but efficient.", "video", "mp4", Some("libx265"), Some("3840x2160"), Some(24), None, None, Some("slow"), Some("yuv420p10le"), None, Some("aac"), Some(320), Some(48000), Some(2), None, &["-tag:v", "hvc1", "-movflags", "+faststart"]),
-        v("webm-vp9-1080p", "WebM — VP9 1080p", "Open-format 1080p VP9 + Opus audio. Ideal for web.", "video", "webm", Some("libvpx-vp9"), Some("1920x1080"), Some(32), None, None, None, None, None, Some("libopus"), Some(128), None, None, None, &["-b:v", "0"]),
-        v("webm-av1-1080p", "WebM — AV1 1080p", "Next-gen AV1 codec. Very small files, slow encode.", "video", "webm", Some("libaom-av1"), Some("1920x1080"), Some(30), None, None, None, None, None, Some("libopus"), Some(128), None, None, None, &["-b:v", "0", "-cpu-used", "6"]),
-        v("mkv-h264", "MKV — H.264", "Matroska container, multi-track feature-rich.", "video", "mkv", Some("libx264"), None, Some(22), None, None, Some("medium"), Some("yuv420p"), None, Some("aac"), Some(192), None, None, None, &[]),
-        v("mov-h264", "MOV — H.264", "QuickTime container — best for macOS / iOS import.", "video", "mov", Some("libx264"), None, Some(20), None, None, Some("medium"), Some("yuv420p"), None, Some("aac"), Some(256), None, None, None, &[]),
-        v("avi-xvid", "AVI — MPEG-4", "Legacy AVI + MPEG-4 Part 2 (Xvid-compatible).", "video", "avi", Some("mpeg4"), Some("1280x720"), None, Some(1600), Some(30), None, None, None, Some("libmp3lame"), Some(128), Some(44100), Some(2), None, &["-vtag", "xvid"]),
-        v("mp3-320", "MP3 — 320 kbps", "Highest-quality MP3 — usual target for music.", "audio", "mp3", None, None, None, None, None, None, None, None, Some("libmp3lame"), Some(320), Some(44100), Some(2), None, &[]),
-        v("mp3-192", "MP3 — 192 kbps", "Balanced quality / size for general use.", "audio", "mp3", None, None, None, None, None, None, None, None, Some("libmp3lame"), Some(192), Some(44100), Some(2), None, &[]),
-        v("mp3-128", "MP3 — 128 kbps", "Smaller files, suitable for podcasts and voice.", "audio", "mp3", None, None, None, None, None, None, None, None, Some("libmp3lame"), Some(128), Some(44100), Some(2), None, &[]),
-        v("aac-256", "AAC — 256 kbps", "Apple-friendly AAC, 256 kbps stereo.", "audio", "m4a", None, None, None, None, None, None, None, None, Some("aac"), Some(256), Some(48000), Some(2), None, &[]),
-        v("opus-128", "Opus — 128 kbps", "Modern, efficient Opus codec in a WebM container.", "audio", "webm", None, None, None, None, None, None, None, None, Some("libopus"), Some(128), None, None, None, &[]),
-        v("flac-lossless", "FLAC — lossless", "Compressed, bit-perfect audio for archiving.", "audio", "flac", None, None, None, None, None, None, None, None, Some("flac"), None, Some(48000), Some(2), None, &[]),
-        v("wav-pcm16", "WAV — PCM 16-bit", "Uncompressed PCM audio — maximum compatibility.", "audio", "wav", None, None, None, None, None, None, None, None, Some("pcm_s16le"), None, Some(44100), Some(2), None, &[]),
-        v("iphone-1080p", "iPhone — H.264 1080p", "Optimized for iOS — yuv420p, AAC, faststart.", "mobile", "mp4", Some("libx264"), Some("1920x1080"), Some(22), None, None, Some("medium"), Some("yuv420p"), None, Some("aac"), Some(192), Some(48000), Some(2), None, &["-profile:v", "high", "-level", "4.1", "-movflags", "+faststart"]),
-        v("ipad-1080p", "iPad — H.264 1080p", "Works on all modern iPads and iOS devices.", "mobile", "mp4", Some("libx264"), Some("1920x1080"), Some(22), None, None, Some("medium"), Some("yuv420p"), None, Some("aac"), Some(192), Some(48000), Some(2), None, &["-profile:v", "high", "-level", "4.1", "-movflags", "+faststart"]),
-        v("android-720p", "Android — H.264 720p", "Balanced profile for Android phones and tablets.", "mobile", "mp4", Some("libx264"), Some("1280x720"), Some(23), None, None, Some("medium"), Some("yuv420p"), None, Some("aac"), Some(160), Some(44100), Some(2), None, &["-profile:v", "high", "-level", "4.0"]),
-        v("dvd-ntsc", "DVD — NTSC", "Burnable DVD (NTSC, 29.97 fps, 720x480).", "dvd-bd", "mpg", None, None, None, None, None, None, None, None, None, None, None, None, Some("ntsc-dvd"), &[]),
-        v("dvd-pal", "DVD — PAL", "Burnable DVD (PAL, 25 fps, 720x576).", "dvd-bd", "mpg", None, None, None, None, None, None, None, None, None, None, None, None, Some("pal-dvd"), &[]),
-        v("bd-1080p", "Blu-ray — 1080p H.264", "Blu-ray-compatible M2TS, H.264 High profile, AC-3 audio.", "dvd-bd", "m2ts", Some("libx264"), Some("1920x1080"), None, Some(25000), Some(24), None, Some("yuv420p"), None, Some("ac3"), Some(448), Some(48000), Some(6), None, &["-profile:v", "high", "-level", "4.1"]),
-        v("gif-480p", "GIF — 480p animated", "High-quality palette-based GIF at 480p, 15 fps.", "animated", "gif", Some("gif"), Some("854x480"), None, None, Some(15), None, None, Some("split[s0][s1];[s0]palettegen=max_colors=128[p];[s1][p]paletteuse=dither=sierra2_4a"), None, None, None, None, None, &["-loop", "0"]),
-        v("webp-animated", "WebP — animated", "Animated WebP — smaller than GIF.", "animated", "webp", Some("libwebp"), Some("854x480"), None, None, Some(15), None, None, None, None, None, None, None, None, &["-loop", "0"]),
+        v("mp4-h264-1080p", "MP4 - H.264 1080p", "High-quality 1080p video with AAC audio. The safe default.", "video", "mp4", Some("libx264"), Some("1920x1080"), Some(20), None, None, Some("medium"), Some("yuv420p"), None, Some("aac"), Some(192), Some(48000), Some(2), None, &["-movflags", "+faststart"]),
+        v("mp4-h264-720p", "MP4 - H.264 720p", "720p H.264 with AAC - small file, wide device compatibility.", "video", "mp4", Some("libx264"), Some("1280x720"), Some(22), None, None, Some("medium"), Some("yuv420p"), None, Some("aac"), Some(160), Some(48000), Some(2), None, &["-movflags", "+faststart"]),
+        v("mp4-hevc-1080p", "MP4 - H.265/HEVC 1080p", "Smaller files than H.264 at similar quality.", "video", "mp4", Some("libx265"), Some("1920x1080"), Some(24), None, None, Some("medium"), Some("yuv420p"), None, Some("aac"), Some(192), Some(48000), Some(2), None, &["-tag:v", "hvc1", "-movflags", "+faststart"]),
+        v("mp4-hevc-4k", "MP4 - H.265/HEVC 4K", "3840x2160 HDR-ready HEVC, slow but efficient.", "video", "mp4", Some("libx265"), Some("3840x2160"), Some(24), None, None, Some("slow"), Some("yuv420p10le"), None, Some("aac"), Some(320), Some(48000), Some(2), None, &["-tag:v", "hvc1", "-movflags", "+faststart"]),
+        v("webm-vp9-1080p", "WebM - VP9 1080p", "Open-format 1080p VP9 + Opus audio. Ideal for web.", "video", "webm", Some("libvpx-vp9"), Some("1920x1080"), Some(32), None, None, None, None, None, Some("libopus"), Some(128), None, None, None, &["-b:v", "0"]),
+        v("webm-av1-1080p", "WebM - AV1 1080p", "Next-gen AV1 codec. Very small files, slow encode.", "video", "webm", Some("libaom-av1"), Some("1920x1080"), Some(30), None, None, None, None, None, Some("libopus"), Some(128), None, None, None, &["-b:v", "0", "-cpu-used", "6"]),
+        v("mkv-h264", "MKV - H.264", "Matroska container, multi-track feature-rich.", "video", "mkv", Some("libx264"), None, Some(22), None, None, Some("medium"), Some("yuv420p"), None, Some("aac"), Some(192), None, None, None, &[]),
+        v("mov-h264", "MOV - H.264", "QuickTime container - best for macOS / iOS import.", "video", "mov", Some("libx264"), None, Some(20), None, None, Some("medium"), Some("yuv420p"), None, Some("aac"), Some(256), None, None, None, &[]),
+        v("avi-xvid", "AVI - MPEG-4", "Legacy AVI + MPEG-4 Part 2 (Xvid-compatible).", "video", "avi", Some("mpeg4"), Some("1280x720"), None, Some(1600), Some(30), None, None, None, Some("libmp3lame"), Some(128), Some(44100), Some(2), None, &["-vtag", "xvid"]),
+        v("mp3-320", "MP3 - 320 kbps", "Highest-quality MP3 - usual target for music.", "audio", "mp3", None, None, None, None, None, None, None, None, Some("libmp3lame"), Some(320), Some(44100), Some(2), None, &[]),
+        v("mp3-192", "MP3 - 192 kbps", "Balanced quality / size for general use.", "audio", "mp3", None, None, None, None, None, None, None, None, Some("libmp3lame"), Some(192), Some(44100), Some(2), None, &[]),
+        v("mp3-128", "MP3 - 128 kbps", "Smaller files, suitable for podcasts and voice.", "audio", "mp3", None, None, None, None, None, None, None, None, Some("libmp3lame"), Some(128), Some(44100), Some(2), None, &[]),
+        v("aac-256", "AAC - 256 kbps", "Apple-friendly AAC, 256 kbps stereo.", "audio", "m4a", None, None, None, None, None, None, None, None, Some("aac"), Some(256), Some(48000), Some(2), None, &[]),
+        v("opus-128", "Opus - 128 kbps", "Modern, efficient Opus codec in a WebM container.", "audio", "webm", None, None, None, None, None, None, None, None, Some("libopus"), Some(128), None, None, None, &[]),
+        v("flac-lossless", "FLAC - lossless", "Compressed, bit-perfect audio for archiving.", "audio", "flac", None, None, None, None, None, None, None, None, Some("flac"), None, Some(48000), Some(2), None, &[]),
+        v("wav-pcm16", "WAV - PCM 16-bit", "Uncompressed PCM audio - maximum compatibility.", "audio", "wav", None, None, None, None, None, None, None, None, Some("pcm_s16le"), None, Some(44100), Some(2), None, &[]),
+        v("iphone-1080p", "iPhone - H.264 1080p", "Optimized for iOS - yuv420p, AAC, faststart.", "mobile", "mp4", Some("libx264"), Some("1920x1080"), Some(22), None, None, Some("medium"), Some("yuv420p"), None, Some("aac"), Some(192), Some(48000), Some(2), None, &["-profile:v", "high", "-level", "4.1", "-movflags", "+faststart"]),
+        v("ipad-1080p", "iPad - H.264 1080p", "Works on all modern iPads and iOS devices.", "mobile", "mp4", Some("libx264"), Some("1920x1080"), Some(22), None, None, Some("medium"), Some("yuv420p"), None, Some("aac"), Some(192), Some(48000), Some(2), None, &["-profile:v", "high", "-level", "4.1", "-movflags", "+faststart"]),
+        v("android-720p", "Android - H.264 720p", "Balanced profile for Android phones and tablets.", "mobile", "mp4", Some("libx264"), Some("1280x720"), Some(23), None, None, Some("medium"), Some("yuv420p"), None, Some("aac"), Some(160), Some(44100), Some(2), None, &["-profile:v", "high", "-level", "4.0"]),
+        v("dvd-ntsc", "DVD - NTSC", "Burnable DVD (NTSC, 29.97 fps, 720x480).", "dvd-bd", "mpg", None, None, None, None, None, None, None, None, None, None, None, None, Some("ntsc-dvd"), &[]),
+        v("dvd-pal", "DVD - PAL", "Burnable DVD (PAL, 25 fps, 720x576).", "dvd-bd", "mpg", None, None, None, None, None, None, None, None, None, None, None, None, Some("pal-dvd"), &[]),
+        v("bd-1080p", "Blu-ray - 1080p H.264", "Blu-ray-compatible M2TS, H.264 High profile, AC-3 audio.", "dvd-bd", "m2ts", Some("libx264"), Some("1920x1080"), None, Some(25000), Some(24), None, Some("yuv420p"), None, Some("ac3"), Some(448), Some(48000), Some(6), None, &["-profile:v", "high", "-level", "4.1"]),
+        v("gif-480p", "GIF - 480p animated", "High-quality palette-based GIF at 480p, 15 fps.", "animated", "gif", Some("gif"), Some("854x480"), None, None, Some(15), None, None, Some("split[s0][s1];[s0]palettegen=max_colors=128[p];[s1][p]paletteuse=dither=sierra2_4a"), None, None, None, None, None, &["-loop", "0"]),
+        v("webp-animated", "WebP - animated", "Animated WebP - smaller than GIF.", "animated", "webp", Some("libwebp"), Some("854x480"), None, None, Some(15), None, None, None, None, None, None, None, None, &["-loop", "0"]),
     ]
     .into_iter()
     .take(23)
@@ -546,6 +744,17 @@ pub enum DownloadFilter {
     Failed,
 }
 
+impl DownloadFilter {
+    pub fn label(self, lang: Lang) -> &'static str {
+        match self {
+            Self::All => lang.pick("All", "Todos"),
+            Self::Active => lang.pick("Active", "Ativos"),
+            Self::Completed => lang.pick("Completed", "Concluidos"),
+            Self::Failed => lang.pick("Failed", "Falhas"),
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct DownloadItem {
     pub id: u64,
@@ -556,6 +765,8 @@ pub struct DownloadItem {
     pub status_text: String,
     pub profile_name: Option<String>,
     pub audio_only: bool,
+    pub quality: DownloadQuality,
+    pub allow_playlist: bool,
     pub is_torrent: bool,
     pub bytes_received: u64,
     pub bytes_total: Option<u64>,

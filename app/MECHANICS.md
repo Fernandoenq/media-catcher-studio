@@ -66,13 +66,15 @@ This document records the constants, layout dimensions, color tokens, formulas, 
   - Tests 8 bytes at once with bitmask `0x8080808080808080`; when zero, advances `+8` bytes immediately.
   - Validates 2-byte (`(b0 & 0xe0) == 0xc0`, rejecting overlong `(b0 & 0xfe) == 0xc0`), 3-byte (`(b0 & 0xf0) == 0xe0`, rejecting overlong `b0 == 0xe0 && (b1 & 0xe0) == 0x80` and UTF-16 surrogates `b0 == 0xed && (b1 & 0xe0) == 0xa0`), and 4-byte (`(b0 & 0xf8) == 0xf0`, rejecting overlong `b0 == 0xf0 && (b1 & 0xf0) == 0x80` and codepoints above `U+10FFFF` via `b0 < 0xf4 || (b0 == 0xf4 && b1 <= 0x8f)`), with `(cont & 0xc0) == 0x80` on all continuation bytes.
 
-### 1.4 Native Whisper Transcription CLI (`resources/whisper/win-x64/whisper-cli.exe`)
+### 1.4 Native Whisper Transcription CLI (`resources/whisper/win-x64/whisper-cli.exe`, Ghidra Decompiled)
 - **Default Decoder Parameters (`whisper_full_default_params_by_ref` at `0x140046210`, `.rdata` floats at `0x140220248`)**:
-  - `sizeof(whisper_full_params)` = `0x108` (`264` bytes).
+  - `sizeof(whisper_full_params)` = `0x108` (`264` bytes, zero-initialized via `0x21` qword loop).
   - `n_threads` = `min(4, std::thread::hardware_concurrency())` (`0x140046231`).
   - Greedy sampling (`strategy == 0`): `best_of = 5`, `beam_size = -1`; Beam search (`strategy == 1`): `beam_size = 5`, `best_of = -1`, `patience = -1.0f` (`0xbf800000`).
   - `n_max_text_ctx` = `0x4000` (`16384` tokens at `0x14004629a`).
-  - Thresholds (`0x140220248..0x140220264`): `word_thold = 0.01f`, `max_initial_ts = 1.0f`, `length_penalty = -1.0f`, `temperature_inc = 0.20f`, `entropy_thold = 2.40f`, `logprob_thold = -1.00f`, `no_speech_thold = 0.60f`.
+  - Thresholds (`0x140220248..0x140220264` & `+0x100`): `word_thold = 0.01f`, `max_initial_ts = 1.0f`, `length_penalty = -1.0f`, `temperature_inc = 0.20f`, `entropy_thold = 2.40f`, `logprob_thold = -1.00f`, `no_speech_thold = 0.60f`, `grammar_penalty = 100.0f` (`0x42c80000`).
+- **CLI Argument Parser (`whisper_params_parse` at `0x14000a110` / `0x14000a936`)**:
+  - Exact flag bindings: `-m` / `--model`, `-t` / `--threads`, `-bs` / `--beam-size`, `-bo` / `--best-of`, `-mc` / `--max-context`, `-wt` / `--word-thold`, `-et` / `--entropy-thold`, `-lpt` / `--logprob-thold`, `-nth` / `--no-speech-thold`, `-tpi` / `--temperature-inc`, `--grammar-penalty`, `-di` / `--diarize`, `-tdrz` / `--tinydiarize`, `-l` / `--language` (lowercased in-place via `tolower`), `-of` / `--output-file`, `-f` / `--file`, and sidecar writers `-osrt` / `--output-srt`, `-ovtt` / `--output-vtt`, `-otxt` / `--output-txt`.
 
 ### 1.5 Native Windows Elevation Helper (`resources/elevate.exe`, Ghidra Decompiled)
 - **CLI Parser (`FUN_00401570` at `0x401570`), Command Wrapper (`FUN_00401490` at `0x401490`), Launcher (`FUN_004013f0` at `0x4013f0`), Event Init (`FUN_00401000` at `0x401000`)**:

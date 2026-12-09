@@ -1,11 +1,18 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 mod app;
 mod backend;
+mod i18n;
 mod icons;
 mod models;
 mod theme;
 mod views;
 
+#[cfg(test)]
+mod tests;
+
 use std::path::PathBuf;
+use std::sync::Arc;
 
 fn parse_screenshot_arg() -> Option<PathBuf> {
     let mut args = std::env::args().skip(1);
@@ -29,7 +36,8 @@ fn main() -> eframe::Result<()> {
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("Media Catcher Studio")
         .with_inner_size([1160.0, 700.0])
-        .with_min_inner_size([800.0, 500.0]);
+        .with_min_inner_size([800.0, 500.0])
+        .with_icon(Arc::new(icons::generate_app_icon_64()));
 
     if screenshot_path.is_some() {
         viewport = viewport.with_active(false);

@@ -1,9 +1,10 @@
 use crate::app::MediaCatcherApp;
 use crate::backend;
+use crate::i18n::Lang;
 use crate::icons::{self, Icon};
 use crate::models::{
-    AppModule, ConverterTool, DownloadFilter, DownloadStatus, MediaKind, ModalKind, SettingsTab,
-    TaskStatus,
+    self, AppModule, ConverterTool, DownloadFilter, DownloadQuality, DownloadStatus, MediaKind,
+    ModalKind, SettingsTab, TaskStatus,
 };
 use crate::theme::{self, AccentTheme, Palette};
 use egui::{Color32, CornerRadius, Margin, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
@@ -11,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 
 pub fn draw_downloader(app: &mut MediaCatcherApp, ui: &mut Ui, pal: &Palette) {
-    // Outer rounded page container (`--page-bg: #1c1b2a`, radius 12px)
+    let lang = app.lang();
     let page_rect = ui.available_rect_before_wrap();
     ui.painter()
         .rect_filled(page_rect, CornerRadius::same(12), pal.page_bg);
@@ -19,7 +20,6 @@ pub fn draw_downloader(app: &mut MediaCatcherApp, ui: &mut Ui, pal: &Palette) {
     let mut split_btn_rect = Rect::NOTHING;
 
     ui.allocate_new_ui(egui::UiBuilder::new().max_rect(page_rect), |ui| {
-        // Header surface (`--surface: #252336`, top radius 12px, padding 18px 20px 16px 20px)
         egui::Frame::NONE
             .fill(pal.surface)
             .corner_radius(CornerRadius {
@@ -42,7 +42,6 @@ pub fn draw_downloader(app: &mut MediaCatcherApp, ui: &mut Ui, pal: &Palette) {
                     let right_controls_w = 248.0;
                     let input_card_w = (ui.available_width() - right_controls_w - 10.0).max(220.0);
 
-                    // `.dl-card` input bar (height 48px, radius 12px, fill `pal.card`)
                     let (card_rect, _) =
                         ui.allocate_exact_size(Vec2::new(input_card_w, 48.0), Sense::hover());
                     theme::draw_outlined_rect(
@@ -53,7 +52,6 @@ pub fn draw_downloader(app: &mut MediaCatcherApp, ui: &mut Ui, pal: &Palette) {
                         Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 11)),
                     );
 
-                    // Link icon on left
                     let link_ic_rect = Rect::from_center_size(
                         Pos2::new(card_rect.left() + 24.0, card_rect.center().y),
                         Vec2::splat(20.0),
@@ -66,7 +64,6 @@ pub fn draw_downloader(app: &mut MediaCatcherApp, ui: &mut Ui, pal: &Palette) {
                         theme::with_alpha(pal.accent, 210),
                     );
 
-                    // TextEdit inside card
                     let edit_rect = Rect::from_min_max(
                         Pos2::new(card_rect.left() + 42.0, card_rect.top() + 10.0),
                         Pos2::new(card_rect.right() - 46.0, card_rect.bottom() - 10.0),
@@ -78,9 +75,12 @@ pub fn draw_downloader(app: &mut MediaCatcherApp, ui: &mut Ui, pal: &Palette) {
                             .font(egui::FontId::proportional(15.0))
                             .desired_width(edit_rect.width())
                             .hint_text(
-                                egui::RichText::new("Paste a video URL here…")
-                                    .size(15.0)
-                                    .color(pal.text_faint),
+                                egui::RichText::new(lang.pick(
+                                    "Paste a video URL here...",
+                                    "Cole uma URL de video aqui...",
+                                ))
+                                .size(15.0)
+                                .color(pal.text_faint),
                             ),
                     );
                     if edit_resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
@@ -89,7 +89,6 @@ pub fn draw_downloader(app: &mut MediaCatcherApp, ui: &mut Ui, pal: &Palette) {
                         app.url_input.clear();
                     }
 
-                    // Paste from clipboard button on right inside card (38x38)
                     let paste_rect = Rect::from_center_size(
                         Pos2::new(card_rect.right() - 23.0, card_rect.center().y),
                         Vec2::splat(36.0),
@@ -101,7 +100,7 @@ pub fn draw_downloader(app: &mut MediaCatcherApp, ui: &mut Ui, pal: &Palette) {
                         Icon::Paste,
                         17.0,
                         pal.text_2,
-                        "Paste from clipboard",
+                        lang.pick("Paste from clipboard", "Colar da area de transferencia"),
                         pal,
                     )
                     .clicked()
@@ -111,14 +110,13 @@ pub fn draw_downloader(app: &mut MediaCatcherApp, ui: &mut Ui, pal: &Palette) {
 
                     ui.add_space(4.0);
 
-                    // Options button (TuneVertical, 42x42)
                     if theme::icon_button(
                         ui,
                         42.0,
                         Icon::Tune,
                         20.0,
                         pal.text_2,
-                        "Options",
+                        lang.pick("Options", "Opcoes"),
                         pal,
                     )
                     .clicked()
@@ -127,14 +125,13 @@ pub fn draw_downloader(app: &mut MediaCatcherApp, ui: &mut Ui, pal: &Palette) {
                         app.is_dl_split_open = false;
                     }
 
-                    // Schedule download button (Clock/History, 42x42)
                     if theme::icon_button(
                         ui,
                         42.0,
                         Icon::Clock,
                         20.0,
                         pal.text_2,
-                        "Schedule download",
+                        lang.pick("Schedule download", "Agendar download"),
                         pal,
                     )
                     .clicked()
@@ -145,7 +142,6 @@ pub fn draw_downloader(app: &mut MediaCatcherApp, ui: &mut Ui, pal: &Palette) {
 
                     ui.add_space(2.0);
 
-                    // Split primary Download button (height 46px, radius 10px, fill `pal.accent`)
                     let (btn_rect, _) =
                         ui.allocate_exact_size(Vec2::new(148.0, 46.0), Sense::hover());
                     split_btn_rect = btn_rect;
@@ -219,7 +215,7 @@ pub fn draw_downloader(app: &mut MediaCatcherApp, ui: &mut Ui, pal: &Palette) {
                         Color32::WHITE,
                     );
                     let dl_galley = ui.painter().layout_no_wrap(
-                        "Download".to_string(),
+                        lang.pick("Download", "Baixar").to_string(),
                         egui::FontId::proportional(15.0),
                         Color32::WHITE,
                     );
@@ -239,46 +235,49 @@ pub fn draw_downloader(app: &mut MediaCatcherApp, ui: &mut Ui, pal: &Palette) {
                         Color32::WHITE,
                     );
 
-                    if main_resp.on_hover_text("Download").clicked() {
+                    if main_resp
+                        .on_hover_text(lang.pick("Download", "Baixar"))
+                        .clicked()
+                    {
                         let u = app.url_input.clone();
                         app.enqueue_download(&u, false, None);
                         app.url_input.clear();
                     }
-                    if drop_resp.on_hover_text("More download options").clicked() {
+                    if drop_resp
+                        .on_hover_text(lang.pick("More download options", "Mais opcoes de download"))
+                        .clicked()
+                    {
                         app.is_dl_split_open = !app.is_dl_split_open;
                         app.is_dl_options_open = false;
                     }
                 });
 
-                // Row 2: Output profile selector (width 350px) unless hidden
-                if !app.settings.hide_output_profiles {
-                    ui.add_space(10.0);
-                    ui.horizontal(|ui| {
+                // Row 2: Output profile + Quality selector + Allow Playlist toggle
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    if !app.settings.hide_output_profiles {
                         let (ic_r, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
                         icons::paint_icon(ui.painter(), ic_r, Icon::Swap, 14.0, pal.text_faint);
                         ui.label(
-                            egui::RichText::new("Output profile")
+                            egui::RichText::new(lang.pick("Output profile", "Perfil de saida"))
                                 .size(12.0)
                                 .color(pal.text_2),
                         );
-                        ui.add_space(4.0);
+                        let orig_label =
+                            lang.pick("Original file (No Conversion)", "Arquivo original (Sem conversao)");
                         let current_label = if app.selected_profile_idx == 0 {
-                            "Original file (No Conversion)"
+                            orig_label
                         } else {
                             app.profiles
                                 .get(app.selected_profile_idx - 1)
                                 .map(|p| p.name.as_str())
-                                .unwrap_or("Original file (No Conversion)")
+                                .unwrap_or(orig_label)
                         };
                         egui::ComboBox::from_id_salt("dl_output_profile_cb")
-                            .width(350.0)
+                            .width(240.0)
                             .selected_text(egui::RichText::new(current_label).size(12.5))
                             .show_ui(ui, |ui| {
-                                ui.selectable_value(
-                                    &mut app.selected_profile_idx,
-                                    0,
-                                    "Original file (No Conversion)",
-                                );
+                                ui.selectable_value(&mut app.selected_profile_idx, 0, orig_label);
                                 for (idx, p) in app.profiles.iter().enumerate() {
                                     ui.selectable_value(
                                         &mut app.selected_profile_idx,
@@ -287,11 +286,45 @@ pub fn draw_downloader(app: &mut MediaCatcherApp, ui: &mut Ui, pal: &Palette) {
                                     );
                                 }
                             });
-                    });
-                }
+                        ui.add_space(12.0);
+                    }
 
-                // Row 3: Save to folder picker + underlined clickable path
+                    ui.label(
+                        egui::RichText::new(lang.pick("Quality", "Qualidade"))
+                            .size(12.0)
+                            .color(pal.text_2),
+                    );
+                    let mut qual = app.settings.download_quality;
+                    egui::ComboBox::from_id_salt("dl_quality_cb")
+                        .width(155.0)
+                        .selected_text(egui::RichText::new(qual.label(lang)).size(12.5))
+                        .show_ui(ui, |ui| {
+                            for q in DownloadQuality::ALL {
+                                ui.selectable_value(&mut qual, q, q.label(lang));
+                            }
+                        });
+                    if qual != app.settings.download_quality {
+                        app.settings.download_quality = qual;
+                        app.persist_settings();
+                    }
+
+                    ui.add_space(12.0);
+                    if ui
+                        .checkbox(
+                            &mut app.settings.allow_playlist,
+                            egui::RichText::new(lang.pick("Allow Playlist", "Baixar Playlist"))
+                                .size(12.0)
+                                .color(pal.text_2),
+                        )
+                        .changed()
+                    {
+                        app.persist_settings();
+                    }
+                });
+
+                // Row 3: Save to folder picker + privacy-safe clickable path
                 ui.add_space(8.0);
+                let shown_save_path = app.display_save_path();
                 ui.horizontal(|ui| {
                     let (ic_r, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
                     icons::paint_icon(
@@ -301,14 +334,18 @@ pub fn draw_downloader(app: &mut MediaCatcherApp, ui: &mut Ui, pal: &Palette) {
                         14.0,
                         pal.text_faint,
                     );
-                    ui.label(egui::RichText::new("Save to").size(12.0).color(pal.text_2));
+                    ui.label(
+                        egui::RichText::new(lang.pick("Save to", "Salvar em"))
+                            .size(12.0)
+                            .color(pal.text_2),
+                    );
                     if theme::icon_button(
                         ui,
                         26.0,
                         Icon::FolderOpen,
                         15.0,
                         Color32::from_rgb(0xFF, 0x98, 0x00),
-                        "Change download folder",
+                        lang.pick("Change download folder", "Alterar pasta de downloads"),
                         pal,
                     )
                     .clicked()
@@ -320,36 +357,45 @@ pub fn draw_downloader(app: &mut MediaCatcherApp, ui: &mut Ui, pal: &Palette) {
                     }
                     let path_resp = ui.add(
                         egui::Label::new(
-                            egui::RichText::new(&app.settings.default_save_path)
+                            egui::RichText::new(&shown_save_path)
                                 .size(12.0)
                                 .underline()
                                 .color(pal.text_2),
                         )
                         .sense(Sense::click()),
                     );
-                    if path_resp.on_hover_text("Open download folder").clicked() {
+                    if path_resp
+                        .on_hover_text(lang.pick("Open download folder", "Abrir pasta de downloads"))
+                        .clicked()
+                    {
                         let _ = std::fs::create_dir_all(&app.settings.default_save_path);
                         backend::open_in_os(&app.settings.default_save_path);
                     }
                 });
 
-                // Optional filter / batch toolbar when downloads exist
+                // Filter / batch toolbar when downloads exist
                 if !app.downloads.is_empty() {
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
                         ui.add(
                             egui::TextEdit::singleline(&mut app.dl_search_query)
                                 .desired_width(170.0)
-                                .hint_text("Filter downloads…"),
+                                .hint_text(lang.pick("Filter downloads...", "Filtrar downloads...")),
                         );
-                        for (flt, label) in [
-                            (DownloadFilter::All, "All"),
-                            (DownloadFilter::Active, "Active"),
-                            (DownloadFilter::Completed, "Completed"),
-                            (DownloadFilter::Failed, "Failed"),
+                        for flt in [
+                            DownloadFilter::All,
+                            DownloadFilter::Active,
+                            DownloadFilter::Completed,
+                            DownloadFilter::Failed,
                         ] {
-                            if theme::tool_button(ui, None, label, app.dl_filter == flt, pal)
-                                .clicked()
+                            if theme::tool_button(
+                                ui,
+                                None,
+                                flt.label(lang),
+                                app.dl_filter == flt,
+                                pal,
+                            )
+                            .clicked()
                             {
                                 app.dl_filter = flt;
                             }
@@ -358,7 +404,7 @@ pub fn draw_downloader(app: &mut MediaCatcherApp, ui: &mut Ui, pal: &Palette) {
                             if theme::tool_button(
                                 ui,
                                 Some(Icon::Trash),
-                                "Clear completed",
+                                lang.pick("Clear completed", "Limpar concluidos"),
                                 false,
                                 pal,
                             )
@@ -367,8 +413,14 @@ pub fn draw_downloader(app: &mut MediaCatcherApp, ui: &mut Ui, pal: &Palette) {
                                 app.downloads
                                     .retain(|d| d.status != DownloadStatus::Completed);
                             }
-                            if theme::tool_button(ui, Some(Icon::Play), "Resume all", false, pal)
-                                .clicked()
+                            if theme::tool_button(
+                                ui,
+                                Some(Icon::Play),
+                                lang.pick("Resume all", "Retomar todos"),
+                                false,
+                                pal,
+                            )
+                            .clicked()
                             {
                                 for d in &mut app.downloads {
                                     if d.status == DownloadStatus::Paused {
@@ -376,16 +428,24 @@ pub fn draw_downloader(app: &mut MediaCatcherApp, ui: &mut Ui, pal: &Palette) {
                                         if let Some(fl) = app.dl_flags.get(&d.id) {
                                             fl.pause.store(false, Ordering::Relaxed);
                                         }
+                                    } else if d.status == DownloadStatus::RetryPending {
+                                        d.next_retry_epoch_sec = Some(0);
                                     }
                                 }
                             }
-                            if theme::tool_button(ui, Some(Icon::Pause), "Pause all", false, pal)
-                                .clicked()
+                            if theme::tool_button(
+                                ui,
+                                Some(Icon::Pause),
+                                lang.pick("Pause all", "Pausar todos"),
+                                false,
+                                pal,
+                            )
+                            .clicked()
                             {
                                 for d in &mut app.downloads {
                                     if d.status == DownloadStatus::Downloading {
                                         d.status = DownloadStatus::Paused;
-                                        d.status_text = "Paused".into();
+                                        d.status_text = lang.pick("Paused", "Pausado").into();
                                         if let Some(fl) = app.dl_flags.get(&d.id) {
                                             fl.pause.store(true, Ordering::Relaxed);
                                         }
@@ -397,7 +457,6 @@ pub fn draw_downloader(app: &mut MediaCatcherApp, ui: &mut Ui, pal: &Palette) {
                 }
             });
 
-        // Body area: Empty state or Download cards list
         let q = app.dl_search_query.trim().to_lowercase();
         let filtered_ids: Vec<u64> = app
             .downloads
@@ -410,9 +469,12 @@ pub fn draw_downloader(app: &mut MediaCatcherApp, ui: &mut Ui, pal: &Palette) {
                         DownloadStatus::Downloading
                             | DownloadStatus::Paused
                             | DownloadStatus::Queued
+                            | DownloadStatus::RetryPending
                     ),
                     DownloadFilter::Completed => d.status == DownloadStatus::Completed,
-                    DownloadFilter::Failed => d.status == DownloadStatus::Error,
+                    DownloadFilter::Failed => {
+                        matches!(d.status, DownloadStatus::Error | DownloadStatus::RetryPending)
+                    }
                 };
                 let query_ok = q.is_empty()
                     || d.title.to_lowercase().contains(&q)
@@ -423,7 +485,6 @@ pub fn draw_downloader(app: &mut MediaCatcherApp, ui: &mut Ui, pal: &Palette) {
             .collect();
 
         if filtered_ids.is_empty() {
-            // Exact empty state matching `Gu` lines 11532-11558: centered 64px CloudDownloadOutline + "No downloads yet" + "Paste a URL above to start downloading" at 0.35 opacity
             let rest = ui.available_rect_before_wrap();
             let faint = theme::with_alpha(pal.text, 90);
             let center = rest.center();
@@ -432,7 +493,7 @@ pub fn draw_downloader(app: &mut MediaCatcherApp, ui: &mut Ui, pal: &Palette) {
             icons::paint_icon(ui.painter(), ic_rect, Icon::CloudDownload, 60.0, faint);
 
             let g1 = ui.painter().layout_no_wrap(
-                "No downloads yet".to_string(),
+                lang.pick("No downloads yet", "Nenhum download ainda").to_string(),
                 egui::FontId::proportional(18.0),
                 faint,
             );
@@ -442,7 +503,11 @@ pub fn draw_downloader(app: &mut MediaCatcherApp, ui: &mut Ui, pal: &Palette) {
                 faint,
             );
             let g2 = ui.painter().layout_no_wrap(
-                "Paste a URL above to start downloading".to_string(),
+                lang.pick(
+                    "Paste a URL above to start downloading",
+                    "Cole uma URL acima para iniciar o download",
+                )
+                .to_string(),
                 egui::FontId::proportional(13.0),
                 faint,
             );
@@ -454,6 +519,10 @@ pub fn draw_downloader(app: &mut MediaCatcherApp, ui: &mut Ui, pal: &Palette) {
         } else {
             let mut cancel_id = None;
             let mut toggle_pause_id = None;
+            let mut retry_now_id = None;
+            let mut trigger_ytdlp_install = false;
+            let missing_ytdlp = app.runtime_tools.ytdlp_path.is_none() && !app.ytdlp_installing;
+
             egui::ScrollArea::vertical().show(ui, |ui| {
                 ui.add_space(6.0);
                 for id in filtered_ids {
@@ -466,7 +535,6 @@ pub fn draw_downloader(app: &mut MediaCatcherApp, ui: &mut Ui, pal: &Palette) {
                         theme::card_frame(pal, 12).show(ui, |ui| {
                             ui.set_width(card_w - 24.0);
                             ui.horizontal(|ui| {
-                                // 110x62 thumbnail placeholder
                                 let (thumb_r, _) = ui
                                     .allocate_exact_size(Vec2::new(110.0, 62.0), Sense::hover());
                                 ui.painter().rect_filled(
@@ -485,7 +553,7 @@ pub fn draw_downloader(app: &mut MediaCatcherApp, ui: &mut Ui, pal: &Palette) {
 
                                 ui.add_space(8.0);
                                 ui.vertical(|ui| {
-                                    ui.set_width((ui.available_width() - 104.0).max(120.0));
+                                    ui.set_width((ui.available_width() - 134.0).max(120.0));
                                     ui.label(
                                         egui::RichText::new(&item.title)
                                             .size(14.0)
@@ -496,18 +564,25 @@ pub fn draw_downloader(app: &mut MediaCatcherApp, ui: &mut Ui, pal: &Palette) {
                                     let bar_col = match item.status {
                                         DownloadStatus::Completed => pal.success,
                                         DownloadStatus::Error => pal.danger,
+                                        DownloadStatus::RetryPending => pal.warning,
                                         _ => pal.accent,
                                     };
                                     theme::progress_bar_4px(ui, item.progress, bar_col, pal);
                                     ui.add_space(4.0);
                                     let speed_part = item
                                         .speed_bps
-                                        .map(|s| format!(" · {}/s", backend::format_bytes(s)))
+                                        .map(|s| format!(" - {}/s", backend::format_bytes(s)))
                                         .unwrap_or_default();
-                                    let size_part = if item.bytes_received > 0 {
-                                        format!(" · {}", backend::format_bytes(item.bytes_received))
-                                    } else {
-                                        String::new()
+                                    let size_part = match (item.bytes_received, item.bytes_total) {
+                                        (r, Some(t)) if r > 0 && t > 0 => format!(
+                                            " - {} / {}",
+                                            backend::format_bytes(r),
+                                            backend::format_bytes(t)
+                                        ),
+                                        (r, _) if r > 0 => {
+                                            format!(" - {}", backend::format_bytes(r))
+                                        }
+                                        _ => String::new(),
                                     };
                                     ui.label(
                                         egui::RichText::new(format!(
@@ -528,12 +603,43 @@ pub fn draw_downloader(app: &mut MediaCatcherApp, ui: &mut Ui, pal: &Palette) {
                                             Icon::Trash,
                                             15.0,
                                             pal.text_2,
-                                            "Remove",
+                                            lang.pick("Remove", "Remover"),
                                             pal,
                                         )
                                         .clicked()
                                         {
                                             cancel_id = Some(item.id);
+                                        }
+                                        if matches!(
+                                            item.status,
+                                            DownloadStatus::Error | DownloadStatus::RetryPending
+                                        ) {
+                                            if theme::icon_button(
+                                                ui,
+                                                30.0,
+                                                Icon::Refresh,
+                                                15.0,
+                                                pal.warning,
+                                                lang.pick("Retry now", "Tentar agora"),
+                                                pal,
+                                            )
+                                            .clicked()
+                                            {
+                                                retry_now_id = Some(item.id);
+                                            }
+                                            if missing_ytdlp
+                                                && backend::is_video_platform_url(&item.url)
+                                                && theme::tool_button(
+                                                    ui,
+                                                    Some(Icon::Download),
+                                                    lang.pick("Install yt-dlp", "Instalar yt-dlp"),
+                                                    true,
+                                                    pal,
+                                                )
+                                                .clicked()
+                                            {
+                                                trigger_ytdlp_install = true;
+                                            }
                                         }
                                         if let Some(ref fpath) = item.local_file_path {
                                             let fp = fpath.clone();
@@ -543,15 +649,13 @@ pub fn draw_downloader(app: &mut MediaCatcherApp, ui: &mut Ui, pal: &Palette) {
                                                 Icon::FolderOpen,
                                                 15.0,
                                                 pal.warning,
-                                                "Open folder",
+                                                lang.pick("Open folder", "Abrir pasta"),
                                                 pal,
                                             )
                                             .clicked()
                                             {
                                                 if let Some(parent) = Path::new(&fp).parent() {
-                                                    backend::open_in_os(
-                                                        &parent.to_string_lossy(),
-                                                    );
+                                                    backend::open_in_os(&parent.to_string_lossy());
                                                 }
                                             }
                                             if item.status == DownloadStatus::Completed
@@ -561,7 +665,7 @@ pub fn draw_downloader(app: &mut MediaCatcherApp, ui: &mut Ui, pal: &Palette) {
                                                     Icon::Play,
                                                     15.0,
                                                     pal.accent,
-                                                    "Open file",
+                                                    lang.pick("Open file", "Abrir arquivo"),
                                                     pal,
                                                 )
                                                 .clicked()
@@ -584,7 +688,7 @@ pub fn draw_downloader(app: &mut MediaCatcherApp, ui: &mut Ui, pal: &Palette) {
                                                 ic,
                                                 15.0,
                                                 pal.text,
-                                                "Pause / Resume",
+                                                lang.pick("Pause / Resume", "Pausar / Retomar"),
                                                 pal,
                                             )
                                             .clicked()
@@ -601,6 +705,17 @@ pub fn draw_downloader(app: &mut MediaCatcherApp, ui: &mut Ui, pal: &Palette) {
                 }
             });
 
+            if trigger_ytdlp_install {
+                app.start_ytdlp_one_click_install();
+            }
+            if let Some(rid) = retry_now_id {
+                if let Some(d) = app.downloads.iter_mut().find(|x| x.id == rid) {
+                    d.next_retry_epoch_sec = None;
+                    d.status = DownloadStatus::Queued;
+                    d.status_text = lang.pick("Queued for retry...", "Na fila para nova tentativa...").into();
+                }
+                app.pump_download_queue();
+            }
             if let Some(cid) = cancel_id {
                 if let Some(fl) = app.dl_flags.remove(&cid) {
                     fl.cancel.store(true, Ordering::Relaxed);
@@ -612,13 +727,13 @@ pub fn draw_downloader(app: &mut MediaCatcherApp, ui: &mut Ui, pal: &Palette) {
                 if let Some(d) = app.downloads.iter_mut().find(|x| x.id == pid) {
                     if d.status == DownloadStatus::Downloading {
                         d.status = DownloadStatus::Paused;
-                        d.status_text = "Paused".into();
+                        d.status_text = lang.pick("Paused", "Pausado").into();
                         if let Some(fl) = app.dl_flags.get(&pid) {
                             fl.pause.store(true, Ordering::Relaxed);
                         }
                     } else if d.status == DownloadStatus::Paused {
                         d.status = DownloadStatus::Downloading;
-                        d.status_text = "Resuming…".into();
+                        d.status_text = lang.pick("Resuming...", "Retomando...").into();
                         if let Some(fl) = app.dl_flags.get(&pid) {
                             fl.pause.store(false, Ordering::Relaxed);
                         }
@@ -651,12 +766,13 @@ pub fn draw_downloader(app: &mut MediaCatcherApp, ui: &mut Ui, pal: &Palette) {
                     );
                     icons::paint_icon(ui.painter(), ic_r, Icon::Music, 17.0, pal.warning);
                     let g1 = ui.painter().layout_no_wrap(
-                        "Download as MP3".to_string(),
+                        lang.pick("Download as MP3", "Baixar como MP3").to_string(),
                         egui::FontId::proportional(13.0),
                         pal.text,
                     );
                     let g2 = ui.painter().layout_no_wrap(
-                        "Download as audio only".to_string(),
+                        lang.pick("Download as audio only (320 kbps)", "Extrair somente audio (320 kbps)")
+                            .to_string(),
                         egui::FontId::proportional(11.0),
                         pal.text_2,
                     );
@@ -688,7 +804,10 @@ pub fn draw_downloader(app: &mut MediaCatcherApp, ui: &mut Ui, pal: &Palette) {
                     if ui
                         .checkbox(
                             &mut app.settings.enable_clipboard_monitor,
-                            "Enable clipboard monitor",
+                            lang.pick(
+                                "Enable clipboard monitor",
+                                "Monitorar area de transferencia",
+                            ),
                         )
                         .changed()
                     {
@@ -697,7 +816,10 @@ pub fn draw_downloader(app: &mut MediaCatcherApp, ui: &mut Ui, pal: &Palette) {
                     if ui
                         .checkbox(
                             &mut app.settings.dont_show_downloads_dialog,
-                            "Don't show downloads dialog",
+                            lang.pick(
+                                "Don't show downloads dialog",
+                                "Nao exibir dialogo de downloads",
+                            ),
                         )
                         .changed()
                     {
@@ -706,15 +828,21 @@ pub fn draw_downloader(app: &mut MediaCatcherApp, ui: &mut Ui, pal: &Palette) {
                     if ui
                         .checkbox(
                             &mut app.settings.hide_output_profiles,
-                            "Hide output profiles",
+                            lang.pick("Hide output profiles", "Ocultar perfis de saida"),
                         )
                         .changed()
                     {
                         app.persist_settings();
                     }
                     ui.separator();
-                    if theme::tool_button(ui, Some(Icon::Clock), "Download history", false, pal)
-                        .clicked()
+                    if theme::tool_button(
+                        ui,
+                        Some(Icon::Clock),
+                        lang.pick("Download history", "Historico de links"),
+                        false,
+                        pal,
+                    )
+                    .clicked()
                     {
                         app.is_dl_options_open = false;
                         app.navigate_to(AppModule::LinkHistory);
@@ -725,18 +853,20 @@ pub fn draw_downloader(app: &mut MediaCatcherApp, ui: &mut Ui, pal: &Palette) {
 }
 
 pub fn draw_library(app: &mut MediaCatcherApp, ui: &mut Ui, pal: &Palette) {
+    let lang = app.lang();
     let page_rect = ui.available_rect_before_wrap();
     ui.painter()
         .rect_filled(page_rect, CornerRadius::same(12), pal.page_bg);
 
     let mut send_to_conv: Option<(ConverterTool, String)> = None;
     let mut delete_path: Option<String> = None;
+    let disp_lib = app.display_library_path();
 
     ui.allocate_new_ui(egui::UiBuilder::new().max_rect(page_rect), |ui| {
         theme::module_header(
             ui,
             Icon::Library,
-            "My Library",
+            AppModule::Library.header_title(lang),
             pal.module_library,
             pal,
             |ui| {
@@ -748,7 +878,7 @@ pub fn draw_library(app: &mut MediaCatcherApp, ui: &mut Ui, pal: &Palette) {
                         Icon::FolderOpen,
                         17.0,
                         pal.warning,
-                        "Change library folder",
+                        lang.pick("Change library folder", "Alterar pasta da biblioteca"),
                         pal,
                     )
                     .clicked()
@@ -765,7 +895,7 @@ pub fn draw_library(app: &mut MediaCatcherApp, ui: &mut Ui, pal: &Palette) {
                         .inner_margin(Margin::symmetric(10, 6))
                         .show(ui, |ui| {
                             ui.label(
-                                egui::RichText::new(&app.settings.my_library_path)
+                                egui::RichText::new(&disp_lib)
                                     .size(12.0)
                                     .color(pal.text_2),
                             );
@@ -778,11 +908,20 @@ pub fn draw_library(app: &mut MediaCatcherApp, ui: &mut Ui, pal: &Palette) {
                             .inner_margin(Margin::symmetric(10, 4))
                             .show(ui, |ui| {
                                 ui.horizontal(|ui| {
+                                    let (s_rect, _) =
+                                        ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+                                    icons::paint_icon(
+                                        ui.painter(),
+                                        s_rect,
+                                        Icon::Search,
+                                        14.0,
+                                        pal.text_faint,
+                                    );
                                     ui.add(
                                         egui::TextEdit::singleline(&mut app.library_search)
                                             .frame(false)
-                                            .desired_width(160.0)
-                                            .hint_text("Search…"),
+                                            .desired_width(150.0)
+                                            .hint_text(lang.pick("Search...", "Pesquisar...")),
                                     );
                                 });
                             });
@@ -792,29 +931,36 @@ pub fn draw_library(app: &mut MediaCatcherApp, ui: &mut Ui, pal: &Palette) {
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     for (k, label) in [
-                        ("all", "All"),
-                        ("video", "Video"),
-                        ("audio", "Audio"),
-                        ("image", "Image"),
+                        ("all", lang.pick("All", "Todos")),
+                        ("video", lang.pick("Video", "Videos")),
+                        ("audio", lang.pick("Audio", "Audios")),
+                        ("image", lang.pick("Image", "Imagens")),
                     ] {
-                        if theme::tool_button(
-                            ui,
-                            None,
-                            label,
-                            app.library_kind_filter == k,
-                            pal,
-                        )
-                        .clicked()
+                        if theme::tool_button(ui, None, label, app.library_kind_filter == k, pal)
+                            .clicked()
                         {
                             app.library_kind_filter = k.into();
                         }
                     }
-                    if theme::tool_button(ui, Some(Icon::Refresh), "Refresh", false, pal).clicked()
+                    if theme::tool_button(
+                        ui,
+                        Some(Icon::Refresh),
+                        lang.pick("Refresh", "Atualizar"),
+                        false,
+                        pal,
+                    )
+                    .clicked()
                     {
                         app.refresh_library();
                     }
-                    if theme::tool_button(ui, Some(Icon::FolderOpen), "Open folder", false, pal)
-                        .clicked()
+                    if theme::tool_button(
+                        ui,
+                        Some(Icon::FolderOpen),
+                        lang.pick("Open folder", "Abrir pasta"),
+                        false,
+                        pal,
+                    )
+                    .clicked()
                     {
                         let _ = std::fs::create_dir_all(&app.settings.my_library_path);
                         backend::open_in_os(&app.settings.my_library_path);
@@ -852,14 +998,19 @@ pub fn draw_library(app: &mut MediaCatcherApp, ui: &mut Ui, pal: &Palette) {
                 faint,
             );
             let g1 = ui.painter().layout_no_wrap(
-                "Your library is empty".into(),
+                lang.pick("Your library is empty", "Sua biblioteca esta vazia")
+                    .into(),
                 egui::FontId::proportional(18.0),
                 faint,
             );
             ui.painter()
                 .galley(Pos2::new(c.x - g1.size().x * 0.5, c.y + 8.0), g1, faint);
             let g2 = ui.painter().layout_no_wrap(
-                "Downloaded and recorded files will appear here".into(),
+                lang.pick(
+                    "Downloaded and recorded files will appear here",
+                    "Arquivos baixados e gravados aparecerao aqui",
+                )
+                .into(),
                 egui::FontId::proportional(13.0),
                 faint,
             );
@@ -923,7 +1074,7 @@ pub fn draw_library(app: &mut MediaCatcherApp, ui: &mut Ui, pal: &Palette) {
                                                 Icon::Trash,
                                                 13.0,
                                                 pal.text_2,
-                                                "Delete file",
+                                                lang.pick("Delete file", "Excluir arquivo"),
                                                 pal,
                                             )
                                             .clicked()
@@ -936,7 +1087,7 @@ pub fn draw_library(app: &mut MediaCatcherApp, ui: &mut Ui, pal: &Palette) {
                                                 Icon::Music,
                                                 13.0,
                                                 pal.warning,
-                                                "Extract MP3",
+                                                lang.pick("Extract MP3", "Extrair MP3"),
                                                 pal,
                                             )
                                             .clicked()
@@ -950,7 +1101,7 @@ pub fn draw_library(app: &mut MediaCatcherApp, ui: &mut Ui, pal: &Palette) {
                                                 Icon::Swap,
                                                 13.0,
                                                 pal.module_converter,
-                                                "Convert format",
+                                                lang.pick("Convert format", "Converter formato"),
                                                 pal,
                                             )
                                             .clicked()
@@ -983,6 +1134,7 @@ pub fn draw_library(app: &mut MediaCatcherApp, ui: &mut Ui, pal: &Palette) {
 }
 
 pub fn draw_converter(app: &mut MediaCatcherApp, ui: &mut Ui, pal: &Palette) {
+    let lang = app.lang();
     let page_rect = ui.available_rect_before_wrap();
     ui.painter()
         .rect_filled(page_rect, CornerRadius::same(12), pal.page_bg);
@@ -994,7 +1146,11 @@ pub fn draw_converter(app: &mut MediaCatcherApp, ui: &mut Ui, pal: &Palette) {
         theme::module_header(
             ui,
             tool.icon(),
-            &format!("Video Converter — {}", tool.name()),
+            &format!(
+                "{} - {}",
+                AppModule::Converter.header_title(lang),
+                tool.name(lang)
+            ),
             tool_color,
             pal,
             |_| {},
@@ -1002,8 +1158,7 @@ pub fn draw_converter(app: &mut MediaCatcherApp, ui: &mut Ui, pal: &Palette) {
 
         let body_rect = ui.available_rect_before_wrap().shrink(12.0);
         ui.allocate_new_ui(egui::UiBuilder::new().max_rect(body_rect), |ui| {
-            // 180px left Tools sidebar + right content & collapsible Task queue
-            let sidebar_w = 186.0;
+            let sidebar_w = 192.0;
             let left_rect =
                 Rect::from_min_size(body_rect.min, Vec2::new(sidebar_w, body_rect.height()));
             let right_rect = Rect::from_min_max(
@@ -1011,16 +1166,14 @@ pub fn draw_converter(app: &mut MediaCatcherApp, ui: &mut Ui, pal: &Palette) {
                 body_rect.max,
             );
 
-            // Left 180px TOOLS panel
             ui.painter()
                 .rect_filled(left_rect, CornerRadius::same(12), pal.surface);
-            let mut left_ui =
-                ui.new_child(egui::UiBuilder::new().max_rect(left_rect.shrink(8.0)));
+            let mut left_ui = ui.new_child(egui::UiBuilder::new().max_rect(left_rect.shrink(8.0)));
             egui::ScrollArea::vertical()
                 .id_salt("vc_tools_scroll")
                 .show(&mut left_ui, |ui| {
                     ui.label(
-                        egui::RichText::new("TOOLS")
+                        egui::RichText::new(lang.pick("TOOLS", "FERRAMENTAS"))
                             .size(10.0)
                             .strong()
                             .color(pal.text_faint),
@@ -1060,13 +1213,13 @@ pub fn draw_converter(app: &mut MediaCatcherApp, ui: &mut Ui, pal: &Palette) {
                         icons::paint_icon(ui.painter(), badge, t.icon(), 15.0, tc);
 
                         let g_name = ui.painter().layout_no_wrap(
-                            t.name().into(),
+                            t.name(lang).into(),
                             egui::FontId::proportional(12.5),
                             pal.text,
                         );
                         let g_desc = ui.painter().layout_no_wrap(
-                            t.description().into(),
-                            egui::FontId::proportional(9.8),
+                            t.description(lang).into(),
+                            egui::FontId::proportional(9.6),
                             pal.text_2,
                         );
                         ui.painter()
@@ -1082,7 +1235,6 @@ pub fn draw_converter(app: &mut MediaCatcherApp, ui: &mut Ui, pal: &Palette) {
                     }
                 });
 
-            // Right column: active tool card + collapsible Task queue card
             let queue_h = if app.queue_expanded && !app.converter_tasks.is_empty() {
                 165.0
             } else {
@@ -1090,7 +1242,10 @@ pub fn draw_converter(app: &mut MediaCatcherApp, ui: &mut Ui, pal: &Palette) {
             };
             let tool_card_rect = Rect::from_min_max(
                 right_rect.min,
-                Pos2::new(right_rect.right(), (right_rect.bottom() - queue_h - 10.0).max(right_rect.top() + 120.0)),
+                Pos2::new(
+                    right_rect.right(),
+                    (right_rect.bottom() - queue_h - 10.0).max(right_rect.top() + 120.0),
+                ),
             );
             let queue_rect = Rect::from_min_max(
                 Pos2::new(right_rect.left(), tool_card_rect.bottom() + 10.0),
@@ -1103,23 +1258,35 @@ pub fn draw_converter(app: &mut MediaCatcherApp, ui: &mut Ui, pal: &Palette) {
                 ui.new_child(egui::UiBuilder::new().max_rect(tool_card_rect.shrink(14.0)));
             draw_converter_tool_body(app, &mut tool_ui, pal);
 
-            // Task queue bar (`MT` in index-NZIC7WSR.js)
             ui.painter()
                 .rect_filled(queue_rect, CornerRadius::same(12), pal.card);
-            let mut q_ui =
-                ui.new_child(egui::UiBuilder::new().max_rect(queue_rect.shrink2(Vec2::new(14.0, 10.0))));
+            let mut q_ui = ui.new_child(
+                egui::UiBuilder::new().max_rect(queue_rect.shrink2(Vec2::new(14.0, 10.0))),
+            );
             q_ui.horizontal(|ui| {
                 let chev = if app.queue_expanded {
                     Icon::ChevronDown
                 } else {
                     Icon::ChevronRight
                 };
-                if theme::icon_button(ui, 22.0, chev, 14.0, pal.text_2, "Toggle task queue", pal)
-                    .clicked()
+                if theme::icon_button(
+                    ui,
+                    22.0,
+                    chev,
+                    14.0,
+                    pal.text_2,
+                    lang.pick("Toggle task queue", "Expandir fila de tarefas"),
+                    pal,
+                )
+                .clicked()
                 {
                     app.queue_expanded = !app.queue_expanded;
                 }
-                ui.label(egui::RichText::new("Task queue").size(13.0).strong());
+                ui.label(
+                    egui::RichText::new(lang.pick("Task queue", "Fila de tarefas"))
+                        .size(13.0)
+                        .strong(),
+                );
                 let tool_tasks: Vec<_> = app
                     .converter_tasks
                     .iter()
@@ -1129,23 +1296,36 @@ pub fn draw_converter(app: &mut MediaCatcherApp, ui: &mut Ui, pal: &Palette) {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if tool_tasks.is_empty() {
                         ui.label(
-                            egui::RichText::new(app.active_converter_tool.empty_queue_label())
+                            egui::RichText::new(app.active_converter_tool.empty_queue_label(lang))
                                 .size(11.0)
                                 .color(pal.text_faint),
                         );
                     } else {
-                        if theme::tool_button(ui, Some(Icon::Trash), "Clear done", false, pal)
-                            .clicked()
+                        if theme::tool_button(
+                            ui,
+                            Some(Icon::Trash),
+                            lang.pick("Clear done", "Limpar concluidas"),
+                            false,
+                            pal,
+                        )
+                        .clicked()
                         {
                             app.converter_tasks.retain(|t| {
                                 !(t.tool == app.active_converter_tool
-                                    && matches!(t.status, TaskStatus::Completed | TaskStatus::Failed))
+                                    && matches!(
+                                        t.status,
+                                        TaskStatus::Completed | TaskStatus::Failed
+                                    ))
                             });
                         }
                         ui.label(
-                            egui::RichText::new(format!("{} task(s)", tool_tasks.len()))
-                                .size(11.5)
-                                .color(pal.text_2),
+                            egui::RichText::new(format!(
+                                "{} {}",
+                                tool_tasks.len(),
+                                lang.pick("task(s)", "tarefa(s)")
+                            ))
+                            .size(11.5)
+                            .color(pal.text_2),
                         );
                     }
                 });
@@ -1173,6 +1353,10 @@ pub fn draw_converter(app: &mut MediaCatcherApp, ui: &mut Ui, pal: &Palette) {
                                             TaskStatus::Failed => pal.danger,
                                             _ => tool_color,
                                         };
+                                        let in_name = Path::new(&task.input_label)
+                                            .file_name()
+                                            .and_then(|s| s.to_str())
+                                            .unwrap_or(&task.input_label);
                                         let out_name = Path::new(&task.output_path)
                                             .file_name()
                                             .and_then(|s| s.to_str())
@@ -1180,22 +1364,45 @@ pub fn draw_converter(app: &mut MediaCatcherApp, ui: &mut Ui, pal: &Palette) {
                                         ui.vertical(|ui| {
                                             ui.set_width((ui.available_width() - 72.0).max(120.0));
                                             ui.label(
-                                                egui::RichText::new(out_name)
+                                                egui::RichText::new(format!("{in_name} -> {out_name}"))
                                                     .size(12.0)
                                                     .strong(),
                                             );
                                             theme::progress_bar_4px(ui, task.progress, st_col, pal);
                                             let st_txt = match task.status {
-                                                TaskStatus::Waiting => "Waiting".into(),
-                                                TaskStatus::Starting => "Starting…".into(),
-                                                TaskStatus::Running => {
-                                                    format!("Running · {:.0}%", task.progress * 100.0)
+                                                TaskStatus::Waiting => {
+                                                    lang.pick("Waiting", "Aguardando").into()
                                                 }
-                                                TaskStatus::Completed => "Completed".into(),
+                                                TaskStatus::Starting => {
+                                                    lang.pick("Starting...", "Iniciando...").into()
+                                                }
+                                                TaskStatus::Running => {
+                                                    let dur_info = if let Some(d) = task.duration_sec
+                                                    {
+                                                        format!(
+                                                            " ({}/{})",
+                                                            backend::format_duration(task.elapsed_sec),
+                                                            backend::format_duration(d)
+                                                        )
+                                                    } else {
+                                                        String::new()
+                                                    };
+                                                    format!(
+                                                        "{} - {:.0}%{}",
+                                                        lang.pick("Running", "Executando"),
+                                                        task.progress * 100.0,
+                                                        dur_info
+                                                    )
+                                                }
+                                                TaskStatus::Completed => {
+                                                    lang.pick("Completed", "Concluido").into()
+                                                }
                                                 TaskStatus::Failed => task
                                                     .error
                                                     .clone()
-                                                    .unwrap_or_else(|| "Failed".into()),
+                                                    .unwrap_or_else(|| {
+                                                        lang.pick("Failed", "Falhou").into()
+                                                    }),
                                             };
                                             ui.label(
                                                 egui::RichText::new(st_txt)
@@ -1212,7 +1419,7 @@ pub fn draw_converter(app: &mut MediaCatcherApp, ui: &mut Ui, pal: &Palette) {
                                                     Icon::Close,
                                                     13.0,
                                                     pal.text_2,
-                                                    "Cancel / Remove",
+                                                    lang.pick("Cancel / Remove", "Cancelar / Remover"),
                                                     pal,
                                                 )
                                                 .clicked()
@@ -1227,7 +1434,7 @@ pub fn draw_converter(app: &mut MediaCatcherApp, ui: &mut Ui, pal: &Palette) {
                                                         Icon::Play,
                                                         14.0,
                                                         pal.success,
-                                                        "Open output",
+                                                        lang.pick("Open output", "Abrir arquivo"),
                                                         pal,
                                                     )
                                                     .clicked()
@@ -1252,15 +1459,23 @@ pub fn draw_converter(app: &mut MediaCatcherApp, ui: &mut Ui, pal: &Palette) {
     });
 }
 
-fn file_picker_row(ui: &mut Ui, label: &str, value: &mut String, pal: &Palette) {
+fn file_picker_row(ui: &mut Ui, label: &str, value: &mut String, lang: Lang, pal: &Palette) {
     ui.label(egui::RichText::new(label).size(11.5).color(pal.text_2));
     ui.horizontal(|ui| {
         ui.add(
             egui::TextEdit::singleline(value)
-                .desired_width((ui.available_width() - 96.0).max(160.0))
-                .hint_text("Choose a media file…"),
+                .desired_width((ui.available_width() - 104.0).max(160.0))
+                .hint_text(lang.pick("Choose a media file...", "Escolha um arquivo de midia...")),
         );
-        if theme::tool_button(ui, Some(Icon::FolderOpen), "Browse…", false, pal).clicked() {
+        if theme::tool_button(
+            ui,
+            Some(Icon::FolderOpen),
+            lang.pick("Browse...", "Procurar..."),
+            false,
+            pal,
+        )
+        .clicked()
+        {
             if let Some(f) = rfd::FileDialog::new().pick_file() {
                 *value = f.to_string_lossy().to_string();
             }
@@ -1269,10 +1484,10 @@ fn file_picker_row(ui: &mut Ui, label: &str, value: &mut String, pal: &Palette) 
 }
 
 fn draw_converter_tool_body(app: &mut MediaCatcherApp, ui: &mut Ui, pal: &Palette) {
+    let lang = app.lang();
     let tool = app.active_converter_tool;
     let accent = tool.color();
 
-    // Accent left-bordered banner matching `jt` in index-NZIC7WSR.js
     egui::Frame::NONE
         .fill(theme::with_alpha(accent, 26))
         .corner_radius(CornerRadius::same(8))
@@ -1280,9 +1495,9 @@ fn draw_converter_tool_body(app: &mut MediaCatcherApp, ui: &mut Ui, pal: &Palett
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
-                ui.label(egui::RichText::new(tool.name()).size(15.0).strong());
+                ui.label(egui::RichText::new(tool.name(lang)).size(15.0).strong());
                 ui.label(
-                    egui::RichText::new(format!("— {}", tool.description()))
+                    egui::RichText::new(format!("- {}", tool.description(lang)))
                         .size(12.0)
                         .color(pal.text_2),
                 );
@@ -1292,627 +1507,808 @@ fn draw_converter_tool_body(app: &mut MediaCatcherApp, ui: &mut Ui, pal: &Palett
 
     egui::ScrollArea::vertical()
         .id_salt("vc_active_tool_form")
-        .show(ui, |ui| {
-            match tool {
-                ConverterTool::Multi => {
-                    file_picker_row(ui, "Input media file", &mut app.conv_input_file, pal);
-                    ui.add_space(8.0);
-                    ui.label(egui::RichText::new("Target profile").size(11.5).color(pal.text_2));
-                    let cur_name = app
-                        .profiles
-                        .get(app.conv_profile_idx)
-                        .map(|p| p.name.clone())
-                        .unwrap_or_default();
-                    ui.horizontal(|ui| {
-                        egui::ComboBox::from_id_salt("vc_multi_prof")
-                            .width(340.0)
-                            .selected_text(&cur_name)
-                            .show_ui(ui, |ui| {
-                                for (idx, p) in app.profiles.iter().enumerate() {
-                                    ui.selectable_value(&mut app.conv_profile_idx, idx, &p.name);
-                                }
-                            });
-                        if theme::tool_button(ui, None, "Duplicate profile", false, pal).clicked() {
-                            if let Some(mut copy) = app.profiles.get(app.conv_profile_idx).cloned()
-                            {
-                                copy.id = format!("{}-copy-{}", copy.id, app.profiles.len());
-                                copy.name = format!("{} (copy)", copy.name);
-                                copy.built_in = false;
-                                app.profiles.push(copy);
-                                app.conv_profile_idx = app.profiles.len() - 1;
+        .show(ui, |ui| match tool {
+            ConverterTool::Multi => {
+                file_picker_row(
+                    ui,
+                    lang.pick("Input media file", "Arquivo de midia de entrada"),
+                    &mut app.conv_input_file,
+                    lang,
+                    pal,
+                );
+                ui.add_space(8.0);
+                ui.label(
+                    egui::RichText::new(lang.pick("Target profile", "Perfil de destino"))
+                        .size(11.5)
+                        .color(pal.text_2),
+                );
+                let cur_name = app
+                    .profiles
+                    .get(app.conv_profile_idx)
+                    .map(|p| p.name.clone())
+                    .unwrap_or_default();
+                ui.horizontal(|ui| {
+                    egui::ComboBox::from_id_salt("vc_multi_prof")
+                        .width(340.0)
+                        .selected_text(&cur_name)
+                        .show_ui(ui, |ui| {
+                            for (idx, p) in app.profiles.iter().enumerate() {
+                                ui.selectable_value(&mut app.conv_profile_idx, idx, &p.name);
                             }
-                        }
-                    });
-                    if let Some(p) = app.profiles.get(app.conv_profile_idx) {
-                        ui.label(
-                            egui::RichText::new(&p.description)
-                                .size(11.5)
-                                .color(pal.text_2),
-                        );
-                    }
-                    ui.add_space(8.0);
-                    ui.horizontal(|ui| {
-                        ui.label("Optional start (s):");
-                        ui.add(
-                            egui::DragValue::new(&mut app.conv_clip_start_sec)
-                                .range(0.0..=36000.0)
-                                .speed(1.0),
-                        );
-                        ui.add_space(12.0);
-                        ui.label("Max duration (s, 0 = full):");
-                        ui.add(
-                            egui::DragValue::new(&mut app.conv_clip_dur_sec)
-                                .range(0.0..=36000.0)
-                                .speed(1.0),
-                        );
-                    });
-                    ui.add_space(14.0);
-                    if action_button(ui, "Start Conversion", !app.conv_input_file.is_empty(), accent)
+                        });
+                    if theme::tool_button(
+                        ui,
+                        None,
+                        lang.pick("Duplicate profile", "Duplicar perfil"),
+                        false,
+                        pal,
+                    )
+                    .clicked()
                     {
-                        if let Some(prof) = app.profiles.get(app.conv_profile_idx).cloned() {
-                            let stem = file_stem_or(&app.conv_input_file, "converted");
-                            let out = Path::new(&app.settings.my_library_path)
-                                .join(format!("{stem}.{}", prof.container));
-                            let out_s = out.to_string_lossy().to_string();
-                            let args = prof.build_ffmpeg_args(
-                                &app.conv_input_file,
-                                &out_s,
-                                app.conv_clip_start_sec,
-                                app.conv_clip_dur_sec,
-                            );
-                            let inp = app.conv_input_file.clone();
-                            app.enqueue_ffmpeg_conversion(ConverterTool::Multi, inp, out, args);
+                        if let Some(mut copy) = app.profiles.get(app.conv_profile_idx).cloned() {
+                            copy.id = format!("{}-copy-{}", copy.id, app.profiles.len());
+                            copy.name = format!("{} (copy)", copy.name);
+                            copy.built_in = false;
+                            app.profiles.push(copy);
+                            app.conv_profile_idx = app.profiles.len() - 1;
                         }
+                    }
+                });
+                if let Some(p) = app.profiles.get(app.conv_profile_idx) {
+                    ui.label(egui::RichText::new(&p.description).size(11.5).color(pal.text_2));
+                }
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    ui.label(lang.pick("Optional start (s):", "Inicio opcional (s):"));
+                    ui.add(
+                        egui::DragValue::new(&mut app.conv_clip_start_sec)
+                            .range(0.0..=36000.0)
+                            .speed(1.0),
+                    );
+                    ui.add_space(12.0);
+                    ui.label(lang.pick(
+                        "Max duration (s, 0 = full):",
+                        "Duracao max (s, 0 = completo):",
+                    ));
+                    ui.add(
+                        egui::DragValue::new(&mut app.conv_clip_dur_sec)
+                            .range(0.0..=36000.0)
+                            .speed(1.0),
+                    );
+                });
+                ui.add_space(14.0);
+                if action_button(
+                    ui,
+                    lang.pick("Start Conversion", "Iniciar Conversao"),
+                    !app.conv_input_file.is_empty(),
+                    accent,
+                ) {
+                    if let Some(prof) = app.profiles.get(app.conv_profile_idx).cloned() {
+                        let stem = file_stem_or(&app.conv_input_file, "converted");
+                        let out = Path::new(&app.settings.my_library_path)
+                            .join(format!("{stem}.{}", prof.container));
+                        let out_s = out.to_string_lossy().to_string();
+                        let args = prof.build_ffmpeg_args(
+                            &app.conv_input_file,
+                            &out_s,
+                            app.conv_clip_start_sec,
+                            app.conv_clip_dur_sec,
+                        );
+                        let inp = app.conv_input_file.clone();
+                        app.enqueue_ffmpeg_conversion(ConverterTool::Multi, inp, out, args);
                     }
                 }
-                ConverterTool::Mp3 => {
-                    file_picker_row(ui, "Source video or audio", &mut app.conv_input_file, pal);
-                    ui.add_space(8.0);
-                    ui.horizontal(|ui| {
-                        ui.label("MP3 Bitrate:");
-                        for b in [128u32, 192, 256, 320] {
-                            ui.selectable_value(
-                                &mut app.conv_mp3_bitrate,
-                                b,
-                                format!("{b} kbps"),
-                            );
-                        }
-                    });
-                    ui.checkbox(
-                        &mut app.conv_mp3_normalize,
+            }
+            ConverterTool::Mp3 => {
+                file_picker_row(
+                    ui,
+                    lang.pick("Source video or audio", "Video ou audio de origem"),
+                    &mut app.conv_input_file,
+                    lang,
+                    pal,
+                );
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    ui.label(lang.pick("MP3 Bitrate:", "Taxa de bits MP3:"));
+                    for b in [128u32, 192, 256, 320] {
+                        ui.selectable_value(&mut app.conv_mp3_bitrate, b, format!("{b} kbps"));
+                    }
+                });
+                ui.checkbox(
+                    &mut app.conv_mp3_normalize,
+                    lang.pick(
                         "Normalize loudness (-14 LUFS EBU R128)",
-                    );
-                    ui.checkbox(
-                        &mut app.conv_mp3_tags,
+                        "Normalizar volume (-14 LUFS EBU R128)",
+                    ),
+                );
+                ui.checkbox(
+                    &mut app.conv_mp3_tags,
+                    lang.pick(
                         "Infer Artist - Title ID3 metadata from filename",
+                        "Extrair tags ID3 Artista - Titulo do nome do arquivo",
+                    ),
+                );
+                ui.add_space(14.0);
+                if action_button(
+                    ui,
+                    lang.pick("Extract MP3", "Extrair MP3"),
+                    !app.conv_input_file.is_empty(),
+                    accent,
+                ) {
+                    let stem = file_stem_or(&app.conv_input_file, "audio");
+                    let out =
+                        Path::new(&app.settings.my_library_path).join(format!("{stem}.mp3"));
+                    let args = models::build_extract_mp3_args(
+                        &app.conv_input_file,
+                        &out.to_string_lossy(),
+                        app.conv_mp3_bitrate,
+                        app.conv_mp3_normalize,
+                        app.conv_mp3_tags,
+                        &stem,
                     );
-                    ui.add_space(14.0);
-                    if action_button(ui, "Extract MP3", !app.conv_input_file.is_empty(), accent) {
-                        let stem = file_stem_or(&app.conv_input_file, "audio");
-                        let out = Path::new(&app.settings.my_library_path).join(format!("{stem}.mp3"));
-                        let mut args = vec![
-                            "-y".into(),
-                            "-hide_banner".into(),
-                            "-i".into(),
-                            app.conv_input_file.clone(),
-                            "-vn".into(),
-                            "-c:a".into(),
-                            "libmp3lame".into(),
-                            "-b:a".into(),
-                            format!("{}k", app.conv_mp3_bitrate),
-                        ];
-                        if app.conv_mp3_normalize {
-                            args.push("-af".into());
-                            args.push("loudnorm=I=-14:TP=-1.5:LRA=11".into());
-                        }
-                        if app.conv_mp3_tags {
-                            if let Some((artist, title)) = stem.split_once(" - ") {
-                                args.extend([
-                                    "-metadata".into(),
-                                    format!("artist={}", artist.trim()),
-                                    "-metadata".into(),
-                                    format!("title={}", title.trim()),
-                                ]);
-                            } else {
-                                args.extend(["-metadata".into(), format!("title={stem}")]);
-                            }
-                        }
-                        args.extend(["-write_id3v1".into(), "1".into(), out.to_string_lossy().into()]);
-                        let inp = app.conv_input_file.clone();
-                        app.enqueue_ffmpeg_conversion(ConverterTool::Mp3, inp, out, args);
-                    }
+                    let inp = app.conv_input_file.clone();
+                    app.enqueue_ffmpeg_conversion(ConverterTool::Mp3, inp, out, args);
                 }
-                ConverterTool::Short => {
-                    file_picker_row(ui, "Source video", &mut app.conv_input_file, pal);
-                    ui.add_space(8.0);
-                    ui.horizontal(|ui| {
-                        ui.label("Aspect ratio:");
-                        for (ar, desc) in [
-                            ("9:16", "9:16 Vertical (1080x1920)"),
-                            ("1:1", "1:1 Square (1080x1080)"),
-                            ("4:5", "4:5 Portrait (1080x1350)"),
-                        ] {
-                            ui.selectable_value(&mut app.conv_short_aspect, ar.into(), desc);
-                        }
-                    });
-                    ui.add_space(6.0);
-                    ui.horizontal(|ui| {
-                        ui.label("Start offset (s):");
-                        ui.add(egui::DragValue::new(&mut app.conv_clip_start_sec).range(0.0..=7200.0));
-                        ui.label("Clip duration (s):");
-                        if app.conv_clip_dur_sec <= 0.0 {
-                            app.conv_clip_dur_sec = 30.0;
-                        }
-                        ui.add(egui::DragValue::new(&mut app.conv_clip_dur_sec).range(1.0..=180.0));
-                    });
-                    ui.add_space(14.0);
-                    if action_button(ui, "Create Short / Reel", !app.conv_input_file.is_empty(), accent)
+            }
+            ConverterTool::Short => {
+                file_picker_row(
+                    ui,
+                    lang.pick("Source video", "Video de origem"),
+                    &mut app.conv_input_file,
+                    lang,
+                    pal,
+                );
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    ui.label(lang.pick("Aspect ratio:", "Proporcao:"));
+                    for (ar, desc) in [
+                        ("9:16", "9:16 Vertical (1080x1920)"),
+                        ("1:1", "1:1 Square (1080x1080)"),
+                        ("4:5", "4:5 Portrait (1080x1350)"),
+                    ] {
+                        ui.selectable_value(&mut app.conv_short_aspect, ar.into(), desc);
+                    }
+                });
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.label(lang.pick("Start offset (s):", "Inicio (s):"));
+                    ui.add(
+                        egui::DragValue::new(&mut app.conv_clip_start_sec).range(0.0..=7200.0),
+                    );
+                    ui.label(lang.pick("Clip duration (s):", "Duracao do clipe (s):"));
+                    if app.conv_clip_dur_sec <= 0.0 {
+                        app.conv_clip_dur_sec = 30.0;
+                    }
+                    ui.add(egui::DragValue::new(&mut app.conv_clip_dur_sec).range(1.0..=180.0));
+                });
+                ui.add_space(14.0);
+                if action_button(
+                    ui,
+                    lang.pick("Create Short / Reel", "Criar Short / Reel"),
+                    !app.conv_input_file.is_empty(),
+                    accent,
+                ) {
+                    let stem = file_stem_or(&app.conv_input_file, "short");
+                    let out = Path::new(&app.settings.my_library_path)
+                        .join(format!("{stem}-short.mp4"));
+                    let args = models::build_short_args(
+                        &app.conv_input_file,
+                        &out.to_string_lossy(),
+                        &app.conv_short_aspect,
+                        app.conv_clip_start_sec,
+                        app.conv_clip_dur_sec,
+                    );
+                    let inp = app.conv_input_file.clone();
+                    app.enqueue_ffmpeg_conversion(ConverterTool::Short, inp, out, args);
+                }
+            }
+            ConverterTool::Join => {
+                ui.horizontal(|ui| {
+                    if theme::tool_button(
+                        ui,
+                        Some(Icon::FolderOpen),
+                        lang.pick("Add clips...", "Adicionar clipes..."),
+                        false,
+                        pal,
+                    )
+                    .clicked()
                     {
-                        let (w, h) = match app.conv_short_aspect.as_str() {
-                            "1:1" => (1080, 1080),
-                            "4:5" => (1080, 1350),
-                            _ => (1080, 1920),
-                        };
-                        let stem = file_stem_or(&app.conv_input_file, "short");
-                        let out = Path::new(&app.settings.my_library_path)
-                            .join(format!("{stem}-short.mp4"));
-                        let args = vec![
-                            "-y".into(),
-                            "-hide_banner".into(),
-                            "-ss".into(),
-                            app.conv_clip_start_sec.to_string(),
-                            "-t".into(),
-                            app.conv_clip_dur_sec.to_string(),
-                            "-i".into(),
-                            app.conv_input_file.clone(),
-                            "-vf".into(),
-                            format!("scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h}"),
-                            "-c:a".into(),
-                            "copy".into(),
-                            out.to_string_lossy().into(),
-                        ];
-                        let inp = app.conv_input_file.clone();
-                        app.enqueue_ffmpeg_conversion(ConverterTool::Short, inp, out, args);
-                    }
-                }
-                ConverterTool::Join => {
-                    ui.horizontal(|ui| {
-                        if theme::tool_button(ui, Some(Icon::FolderOpen), "Add clips…", false, pal)
-                            .clicked()
-                        {
-                            if let Some(files) = rfd::FileDialog::new().pick_files() {
-                                for f in files {
-                                    app.conv_join_files.push(f.to_string_lossy().to_string());
-                                }
+                        if let Some(files) = rfd::FileDialog::new().pick_files() {
+                            for f in files {
+                                app.conv_join_files.push(f.to_string_lossy().to_string());
                             }
                         }
-                        if theme::tool_button(ui, Some(Icon::Trash), "Clear list", false, pal)
-                            .clicked()
-                        {
-                            app.conv_join_files.clear();
-                        }
-                    });
-                    ui.add_space(6.0);
-                    if app.conv_join_files.is_empty() {
-                        ui.label(
-                            egui::RichText::new("Add two or more compatible clips to concatenate.")
-                                .color(pal.text_2),
-                        );
-                    } else {
-                        for (idx, f) in app.conv_join_files.iter().enumerate() {
-                            ui.label(format!("{}. {}", idx + 1, f));
-                        }
                     }
-                    ui.add_space(14.0);
-                    if action_button(ui, "Join Clips", app.conv_join_files.len() >= 2, accent) {
-                        let dir = PathBuf::from(&app.settings.my_library_path);
-                        let _ = std::fs::create_dir_all(&dir);
-                        let list_file = dir.join(format!(".concat-{}.txt", app.next_id));
-                        let body: String = app
-                            .conv_join_files
-                            .iter()
-                            .map(|p| format!("file '{}'", p.replace('\'', "'\\''")))
-                            .collect::<Vec<_>>()
-                            .join("\n");
-                        let _ = std::fs::write(&list_file, body);
-                        let out = dir.join("joined-output.mp4");
-                        let args = vec![
-                            "-y".into(),
-                            "-hide_banner".into(),
-                            "-f".into(),
-                            "concat".into(),
-                            "-safe".into(),
-                            "0".into(),
-                            "-i".into(),
-                            list_file.to_string_lossy().into(),
-                            "-c".into(),
-                            "copy".into(),
-                            out.to_string_lossy().into(),
-                        ];
-                        app.enqueue_ffmpeg_conversion(
-                            ConverterTool::Join,
-                            "Joined clips".into(),
-                            out,
-                            args,
-                        );
+                    if theme::tool_button(
+                        ui,
+                        Some(Icon::Trash),
+                        lang.pick("Clear list", "Limpar lista"),
+                        false,
+                        pal,
+                    )
+                    .clicked()
+                    {
+                        app.conv_join_files.clear();
+                    }
+                });
+                ui.add_space(6.0);
+                if app.conv_join_files.is_empty() {
+                    ui.label(
+                        egui::RichText::new(lang.pick(
+                            "Add two or more compatible clips to concatenate.",
+                            "Adicione dois ou mais clipes compativeis para unir.",
+                        ))
+                        .color(pal.text_2),
+                    );
+                } else {
+                    for (idx, f) in app.conv_join_files.iter().enumerate() {
+                        ui.label(format!("{}. {}", idx + 1, f));
                     }
                 }
-                ConverterTool::Split => {
-                    file_picker_row(ui, "Source clip", &mut app.conv_input_file, pal);
-                    ui.add_space(8.0);
-                    ui.horizontal(|ui| {
-                        ui.label("Start (HH:MM:SS):");
-                        ui.add(egui::TextEdit::singleline(&mut app.conv_split_start).desired_width(100.0));
-                        ui.add_space(12.0);
-                        ui.label("End (HH:MM:SS):");
-                        ui.add(egui::TextEdit::singleline(&mut app.conv_split_end).desired_width(100.0));
-                    });
-                    ui.add_space(14.0);
-                    if action_button(ui, "Trim Range", !app.conv_input_file.is_empty(), accent) {
-                        let stem = file_stem_or(&app.conv_input_file, "clip");
-                        let out = Path::new(&app.settings.my_library_path)
-                            .join(format!("{stem}-trimmed.mp4"));
-                        let args = vec![
+                ui.add_space(14.0);
+                if action_button(
+                    ui,
+                    lang.pick("Join Clips", "Juntar Clipes"),
+                    app.conv_join_files.len() >= 2,
+                    accent,
+                ) {
+                    let dir = PathBuf::from(&app.settings.my_library_path);
+                    let _ = std::fs::create_dir_all(&dir);
+                    let list_file = dir.join(format!(".concat-{}.txt", app.next_id));
+                    let body: String = app
+                        .conv_join_files
+                        .iter()
+                        .map(|p| format!("file '{}'", p.replace('\'', "'\\''")))
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    let _ = std::fs::write(&list_file, body);
+                    let out = dir.join("joined-output.mp4");
+                    let args = vec![
+                        "-y".into(),
+                        "-hide_banner".into(),
+                        "-f".into(),
+                        "concat".into(),
+                        "-safe".into(),
+                        "0".into(),
+                        "-i".into(),
+                        list_file.to_string_lossy().into(),
+                        "-c".into(),
+                        "copy".into(),
+                        out.to_string_lossy().into(),
+                    ];
+                    app.enqueue_ffmpeg_conversion(
+                        ConverterTool::Join,
+                        "Joined clips".into(),
+                        out,
+                        args,
+                    );
+                }
+            }
+            ConverterTool::Split => {
+                file_picker_row(
+                    ui,
+                    lang.pick("Source clip", "Clipe de origem"),
+                    &mut app.conv_input_file,
+                    lang,
+                    pal,
+                );
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    ui.label(lang.pick("Start (HH:MM:SS):", "Inicio (HH:MM:SS):"));
+                    ui.add(
+                        egui::TextEdit::singleline(&mut app.conv_split_start).desired_width(100.0),
+                    );
+                    ui.add_space(12.0);
+                    ui.label(lang.pick("End (HH:MM:SS):", "Fim (HH:MM:SS):"));
+                    ui.add(
+                        egui::TextEdit::singleline(&mut app.conv_split_end).desired_width(100.0),
+                    );
+                });
+                ui.add_space(14.0);
+                if action_button(
+                    ui,
+                    lang.pick("Trim Range", "Cortar Trecho"),
+                    !app.conv_input_file.is_empty(),
+                    accent,
+                ) {
+                    let stem = file_stem_or(&app.conv_input_file, "clip");
+                    let out = Path::new(&app.settings.my_library_path)
+                        .join(format!("{stem}-trimmed.mp4"));
+                    let args = models::build_split_args(
+                        &app.conv_input_file,
+                        &out.to_string_lossy(),
+                        &app.conv_split_start,
+                        &app.conv_split_end,
+                    );
+                    let inp = app.conv_input_file.clone();
+                    app.enqueue_ffmpeg_conversion(ConverterTool::Split, inp, out, args);
+                }
+            }
+            ConverterTool::Resize => {
+                file_picker_row(
+                    ui,
+                    lang.pick("Source video", "Video de origem"),
+                    &mut app.conv_input_file,
+                    lang,
+                    pal,
+                );
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    ui.label(lang.pick("Resolution:", "Resolucao:"));
+                    for r in ["3840x2160", "1920x1080", "1280x720", "854x480", "640x360"] {
+                        ui.selectable_value(&mut app.conv_resize_preset, r.into(), r);
+                    }
+                });
+                ui.add_space(14.0);
+                if action_button(
+                    ui,
+                    lang.pick("Resize Video", "Redimensionar Video"),
+                    !app.conv_input_file.is_empty(),
+                    accent,
+                ) {
+                    let stem = file_stem_or(&app.conv_input_file, "resized");
+                    let out = Path::new(&app.settings.my_library_path)
+                        .join(format!("{stem}-{}.mp4", app.conv_resize_preset));
+                    let args = vec![
+                        "-y".into(),
+                        "-hide_banner".into(),
+                        "-i".into(),
+                        app.conv_input_file.clone(),
+                        "-vf".into(),
+                        format!("scale={}", app.conv_resize_preset.replace('x', ":")),
+                        "-c:a".into(),
+                        "copy".into(),
+                        out.to_string_lossy().into(),
+                    ];
+                    let inp = app.conv_input_file.clone();
+                    app.enqueue_ffmpeg_conversion(ConverterTool::Resize, inp, out, args);
+                }
+            }
+            ConverterTool::Chroma => {
+                file_picker_row(
+                    ui,
+                    lang.pick("Foreground greenscreen video", "Video em fundo verde"),
+                    &mut app.conv_input_file,
+                    lang,
+                    pal,
+                );
+                ui.add_space(6.0);
+                file_picker_row(
+                    ui,
+                    lang.pick("Background video or image", "Video ou imagem de fundo"),
+                    &mut app.conv_second_file,
+                    lang,
+                    pal,
+                );
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    ui.label(lang.pick("Key color (hex):", "Cor chave (hex):"));
+                    ui.add(
+                        egui::TextEdit::singleline(&mut app.conv_chroma_hex).desired_width(90.0),
+                    );
+                    ui.add_space(12.0);
+                    ui.label(lang.pick("Similarity:", "Similaridade:"));
+                    ui.add(egui::Slider::new(&mut app.conv_chroma_similarity, 0.05..=0.80));
+                });
+                ui.add_space(14.0);
+                if action_button(
+                    ui,
+                    lang.pick("Composite Chroma Key", "Aplicar Chroma Key"),
+                    !app.conv_input_file.is_empty() && !app.conv_second_file.is_empty(),
+                    accent,
+                ) {
+                    let stem = file_stem_or(&app.conv_input_file, "chroma");
+                    let out = Path::new(&app.settings.my_library_path)
+                        .join(format!("{stem}-chroma.mp4"));
+                    let args = models::build_chroma_args(
+                        &app.conv_input_file,
+                        &app.conv_second_file,
+                        &out.to_string_lossy(),
+                        &app.conv_chroma_hex,
+                        app.conv_chroma_similarity,
+                    );
+                    let inp = app.conv_input_file.clone();
+                    app.enqueue_ffmpeg_conversion(ConverterTool::Chroma, inp, out, args);
+                }
+            }
+            ConverterTool::AudioTrack => {
+                file_picker_row(
+                    ui,
+                    lang.pick("Source video", "Video de origem"),
+                    &mut app.conv_input_file,
+                    lang,
+                    pal,
+                );
+                ui.add_space(6.0);
+                file_picker_row(
+                    ui,
+                    lang.pick("External audio track", "Trilha de audio externa"),
+                    &mut app.conv_second_file,
+                    lang,
+                    pal,
+                );
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    ui.label(lang.pick("Mode:", "Modo:"));
+                    ui.selectable_value(
+                        &mut app.conv_audio_mode,
+                        "replace".into(),
+                        lang.pick("Replace video audio", "Substituir audio original"),
+                    );
+                    ui.selectable_value(
+                        &mut app.conv_audio_mode,
+                        "mix".into(),
+                        lang.pick("Mix with original audio", "Mixar com audio original"),
+                    );
+                });
+                ui.add_space(14.0);
+                if action_button(
+                    ui,
+                    lang.pick("Apply Audio Track", "Aplicar Trilha de Audio"),
+                    !app.conv_input_file.is_empty() && !app.conv_second_file.is_empty(),
+                    accent,
+                ) {
+                    let stem = file_stem_or(&app.conv_input_file, "muxed");
+                    let out = Path::new(&app.settings.my_library_path)
+                        .join(format!("{stem}-audio.mp4"));
+                    let args = if app.conv_audio_mode == "replace" {
+                        vec![
                             "-y".into(),
                             "-hide_banner".into(),
                             "-i".into(),
                             app.conv_input_file.clone(),
-                            "-ss".into(),
-                            app.conv_split_start.clone(),
-                            "-to".into(),
-                            app.conv_split_end.clone(),
-                            "-c".into(),
-                            "copy".into(),
-                            out.to_string_lossy().into(),
-                        ];
-                        let inp = app.conv_input_file.clone();
-                        app.enqueue_ffmpeg_conversion(ConverterTool::Split, inp, out, args);
-                    }
-                }
-                ConverterTool::Resize => {
-                    file_picker_row(ui, "Source video", &mut app.conv_input_file, pal);
-                    ui.add_space(8.0);
-                    ui.horizontal(|ui| {
-                        ui.label("Resolution:");
-                        for r in ["3840x2160", "1920x1080", "1280x720", "854x480", "640x360"] {
-                            ui.selectable_value(&mut app.conv_resize_preset, r.into(), r);
-                        }
-                    });
-                    ui.add_space(14.0);
-                    if action_button(ui, "Resize Video", !app.conv_input_file.is_empty(), accent) {
-                        let stem = file_stem_or(&app.conv_input_file, "resized");
-                        let out = Path::new(&app.settings.my_library_path)
-                            .join(format!("{stem}-{}.mp4", app.conv_resize_preset));
-                        let args = vec![
-                            "-y".into(),
-                            "-hide_banner".into(),
-                            "-i".into(),
-                            app.conv_input_file.clone(),
-                            "-vf".into(),
-                            format!("scale={}", app.conv_resize_preset.replace('x', ":")),
-                            "-c:a".into(),
-                            "copy".into(),
-                            out.to_string_lossy().into(),
-                        ];
-                        let inp = app.conv_input_file.clone();
-                        app.enqueue_ffmpeg_conversion(ConverterTool::Resize, inp, out, args);
-                    }
-                }
-                ConverterTool::Chroma => {
-                    file_picker_row(
-                        ui,
-                        "Foreground greenscreen video",
-                        &mut app.conv_input_file,
-                        pal,
-                    );
-                    ui.add_space(6.0);
-                    file_picker_row(
-                        ui,
-                        "Background video or image",
-                        &mut app.conv_second_file,
-                        pal,
-                    );
-                    ui.add_space(8.0);
-                    ui.horizontal(|ui| {
-                        ui.label("Key color (hex):");
-                        ui.add(egui::TextEdit::singleline(&mut app.conv_chroma_hex).desired_width(90.0));
-                        ui.add_space(12.0);
-                        ui.label("Similarity:");
-                        ui.add(egui::Slider::new(&mut app.conv_chroma_similarity, 0.05..=0.80));
-                    });
-                    ui.add_space(14.0);
-                    if action_button(
-                        ui,
-                        "Composite Chroma Key",
-                        !app.conv_input_file.is_empty() && !app.conv_second_file.is_empty(),
-                        accent,
-                    ) {
-                        let hex = app.conv_chroma_hex.trim_start_matches('#');
-                        let stem = file_stem_or(&app.conv_input_file, "chroma");
-                        let out = Path::new(&app.settings.my_library_path)
-                            .join(format!("{stem}-chroma.mp4"));
-                        let args = vec![
-                            "-y".into(),
-                            "-hide_banner".into(),
                             "-i".into(),
                             app.conv_second_file.clone(),
+                            "-c:v".into(),
+                            "copy".into(),
+                            "-map".into(),
+                            "0:v".into(),
+                            "-map".into(),
+                            "1:a".into(),
+                            "-shortest".into(),
+                            out.to_string_lossy().into(),
+                        ]
+                    } else {
+                        vec![
+                            "-y".into(),
+                            "-hide_banner".into(),
                             "-i".into(),
                             app.conv_input_file.clone(),
+                            "-i".into(),
+                            app.conv_second_file.clone(),
                             "-filter_complex".into(),
-                            format!(
-                                "[1:v]colorkey=0x{hex}:{:.2}:0.1[ckout];[0:v][ckout]overlay[out]",
-                                app.conv_chroma_similarity
-                            ),
+                            "[0:a][1:a]amix=inputs=2:duration=first[a]".into(),
                             "-map".into(),
-                            "[out]".into(),
+                            "0:v".into(),
                             "-map".into(),
-                            "0:a?".into(),
+                            "[a]".into(),
+                            "-c:v".into(),
+                            "copy".into(),
+                            out.to_string_lossy().into(),
+                        ]
+                    };
+                    let inp = app.conv_input_file.clone();
+                    app.enqueue_ffmpeg_conversion(ConverterTool::AudioTrack, inp, out, args);
+                }
+            }
+            ConverterTool::Meme => {
+                file_picker_row(
+                    ui,
+                    lang.pick("Source video", "Video de origem"),
+                    &mut app.conv_input_file,
+                    lang,
+                    pal,
+                );
+                ui.add_space(8.0);
+                ui.label(lang.pick("Top text (Impact 72pt):", "Texto superior (Impact 72pt):"));
+                ui.add(
+                    egui::TextEdit::singleline(&mut app.conv_meme_top)
+                        .desired_width(f32::INFINITY),
+                );
+                ui.add_space(6.0);
+                ui.label(lang.pick(
+                    "Bottom text (Impact 72pt):",
+                    "Texto inferior (Impact 72pt):",
+                ));
+                ui.add(
+                    egui::TextEdit::singleline(&mut app.conv_meme_bottom)
+                        .desired_width(f32::INFINITY),
+                );
+                ui.add_space(14.0);
+                if action_button(
+                    ui,
+                    lang.pick("Render Meme Video", "Renderizar Video Meme"),
+                    !app.conv_input_file.is_empty(),
+                    accent,
+                ) {
+                    let dir = PathBuf::from(&app.settings.my_library_path);
+                    if let Ok(ass) = backend::write_meme_ass_file(
+                        &dir,
+                        app.next_id,
+                        &app.conv_meme_top,
+                        &app.conv_meme_bottom,
+                    ) {
+                        let escaped_ass = ass
+                            .to_string_lossy()
+                            .replace('\\', "/")
+                            .replace(':', "\\:");
+                        let stem = file_stem_or(&app.conv_input_file, "meme");
+                        let out = dir.join(format!("{stem}-meme.mp4"));
+                        let args = vec![
+                            "-y".into(),
+                            "-hide_banner".into(),
+                            "-i".into(),
+                            app.conv_input_file.clone(),
+                            "-vf".into(),
+                            format!("subtitles='{escaped_ass}'"),
                             "-c:a".into(),
                             "copy".into(),
                             out.to_string_lossy().into(),
                         ];
                         let inp = app.conv_input_file.clone();
-                        app.enqueue_ffmpeg_conversion(ConverterTool::Chroma, inp, out, args);
+                        app.enqueue_ffmpeg_conversion(ConverterTool::Meme, inp, out, args);
                     }
                 }
-                ConverterTool::AudioTrack => {
-                    file_picker_row(ui, "Source video", &mut app.conv_input_file, pal);
-                    ui.add_space(6.0);
-                    file_picker_row(ui, "External audio track", &mut app.conv_second_file, pal);
-                    ui.add_space(8.0);
-                    ui.horizontal(|ui| {
-                        ui.label("Mode:");
+            }
+            ConverterTool::Transcribe => {
+                file_picker_row(
+                    ui,
+                    lang.pick("Audio or video file", "Arquivo de audio ou video"),
+                    &mut app.conv_input_file,
+                    lang,
+                    pal,
+                );
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    ui.label(lang.pick("Output format:", "Formato de saida:"));
+                    for fmt in ["srt", "vtt", "txt"] {
                         ui.selectable_value(
-                            &mut app.conv_audio_mode,
-                            "replace".into(),
-                            "Replace video audio",
+                            &mut app.conv_trans_format,
+                            fmt.into(),
+                            fmt.to_uppercase(),
                         );
-                        ui.selectable_value(
-                            &mut app.conv_audio_mode,
-                            "mix".into(),
-                            "Mix with original audio",
-                        );
-                    });
-                    ui.add_space(14.0);
-                    if action_button(
-                        ui,
-                        "Apply Audio Track",
-                        !app.conv_input_file.is_empty() && !app.conv_second_file.is_empty(),
-                        accent,
-                    ) {
-                        let stem = file_stem_or(&app.conv_input_file, "muxed");
-                        let out = Path::new(&app.settings.my_library_path)
-                            .join(format!("{stem}-audio.mp4"));
-                        let args = if app.conv_audio_mode == "replace" {
-                            vec![
-                                "-y".into(),
-                                "-hide_banner".into(),
-                                "-i".into(),
-                                app.conv_input_file.clone(),
-                                "-i".into(),
-                                app.conv_second_file.clone(),
-                                "-c:v".into(),
-                                "copy".into(),
-                                "-map".into(),
-                                "0:v".into(),
-                                "-map".into(),
-                                "1:a".into(),
-                                "-shortest".into(),
-                                out.to_string_lossy().into(),
-                            ]
-                        } else {
-                            vec![
-                                "-y".into(),
-                                "-hide_banner".into(),
-                                "-i".into(),
-                                app.conv_input_file.clone(),
-                                "-i".into(),
-                                app.conv_second_file.clone(),
-                                "-filter_complex".into(),
-                                "[0:a][1:a]amix=inputs=2:duration=first[a]".into(),
-                                "-map".into(),
-                                "0:v".into(),
-                                "-map".into(),
-                                "[a]".into(),
-                                "-c:v".into(),
-                                "copy".into(),
-                                out.to_string_lossy().into(),
-                            ]
-                        };
-                        let inp = app.conv_input_file.clone();
-                        app.enqueue_ffmpeg_conversion(ConverterTool::AudioTrack, inp, out, args);
                     }
-                }
-                ConverterTool::Meme => {
-                    file_picker_row(ui, "Source video", &mut app.conv_input_file, pal);
-                    ui.add_space(8.0);
-                    ui.label("Top text (Impact 72pt):");
-                    ui.add(
-                        egui::TextEdit::singleline(&mut app.conv_meme_top)
-                            .desired_width(f32::INFINITY),
-                    );
-                    ui.add_space(6.0);
-                    ui.label("Bottom text (Impact 72pt):");
-                    ui.add(
-                        egui::TextEdit::singleline(&mut app.conv_meme_bottom)
-                            .desired_width(f32::INFINITY),
-                    );
-                    ui.add_space(14.0);
-                    if action_button(ui, "Render Meme Video", !app.conv_input_file.is_empty(), accent)
-                    {
-                        let dir = PathBuf::from(&app.settings.my_library_path);
-                        if let Ok(ass) = backend::write_meme_ass_file(
-                            &dir,
-                            app.next_id,
-                            &app.conv_meme_top,
-                            &app.conv_meme_bottom,
-                        ) {
-                            let escaped_ass = ass
-                                .to_string_lossy()
-                                .replace('\\', "/")
-                                .replace(':', "\\:");
-                            let stem = file_stem_or(&app.conv_input_file, "meme");
-                            let out = dir.join(format!("{stem}-meme.mp4"));
-                            let args = vec![
-                                "-y".into(),
-                                "-hide_banner".into(),
-                                "-i".into(),
-                                app.conv_input_file.clone(),
-                                "-vf".into(),
-                                format!("subtitles='{escaped_ass}'"),
-                                "-c:a".into(),
-                                "copy".into(),
-                                out.to_string_lossy().into(),
-                            ];
-                            let inp = app.conv_input_file.clone();
-                            app.enqueue_ffmpeg_conversion(ConverterTool::Meme, inp, out, args);
-                        }
-                    }
-                }
-                ConverterTool::Transcribe => {
-                    file_picker_row(ui, "Audio or video file", &mut app.conv_input_file, pal);
-                    ui.add_space(8.0);
-                    ui.horizontal(|ui| {
-                        ui.label("Output format:");
-                        for fmt in ["srt", "vtt", "txt"] {
-                            ui.selectable_value(
-                                &mut app.conv_trans_format,
-                                fmt.into(),
-                                fmt.to_uppercase(),
+                    ui.add_space(12.0);
+                    ui.label(lang.pick("Model:", "Modelo:"));
+                    egui::ComboBox::from_id_salt("vc_whisper_model")
+                        .selected_text(&app.settings.whisper_model_size)
+                        .show_ui(ui, |ui| {
+                            for m in ["tiny", "base", "small", "medium", "large-v3"] {
+                                ui.selectable_value(
+                                    &mut app.settings.whisper_model_size,
+                                    m.into(),
+                                    m,
+                                );
+                            }
+                        });
+                    ui.add_space(10.0);
+                    ui.label(lang.pick("Language:", "Idioma:"));
+                    egui::ComboBox::from_id_salt("vc_whisper_lang")
+                        .width(85.0)
+                        .selected_text(&app.conv_trans_lang)
+                        .show_ui(ui, |ui| {
+                            for l in ["auto", "en", "pt", "es", "fr", "de"] {
+                                ui.selectable_value(&mut app.conv_trans_lang, l.into(), l);
+                            }
+                        });
+                });
+
+                ui.add_space(8.0);
+                let cli_ok = app.runtime_tools.whisper_path.is_some();
+                let model_name = app.settings.whisper_model_size.clone();
+                let model_ok = backend::resolve_whisper_model_path(&model_name).is_some();
+                egui::Frame::NONE
+                    .fill(pal.surface)
+                    .corner_radius(CornerRadius::same(8))
+                    .inner_margin(Margin::same(10))
+                    .show(ui, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "whisper-cli: {} | ggml-{model_name}.bin: {}",
+                                    if cli_ok {
+                                        lang.pick("Ready", "Pronto")
+                                    } else {
+                                        lang.pick("Not in bin/", "Ausente em bin/")
+                                    },
+                                    if model_ok {
+                                        lang.pick("Downloaded", "Baixado")
+                                    } else {
+                                        lang.pick("Missing", "Nao baixado")
+                                    }
+                                ))
+                                .size(11.5)
+                                .color(if cli_ok && model_ok {
+                                    pal.success
+                                } else {
+                                    pal.warning
+                                }),
                             );
-                        }
-                        ui.add_space(12.0);
-                        ui.label("Model:");
-                        egui::ComboBox::from_id_salt("vc_whisper_model")
-                            .selected_text(&app.settings.whisper_model_size)
-                            .show_ui(ui, |ui| {
-                                for m in ["tiny", "base", "small", "medium", "large-v3"] {
-                                    ui.selectable_value(
-                                        &mut app.settings.whisper_model_size,
-                                        m.into(),
-                                        m,
-                                    );
+                            if let Some(ref dl_m) = app.whisper_downloading_model {
+                                ui.label(
+                                    egui::RichText::new(format!(
+                                        "{} ({:.0}%)",
+                                        app.whisper_download_status,
+                                        app.whisper_download_progress * 100.0
+                                    ))
+                                    .size(11.5)
+                                    .color(pal.accent_light),
+                                );
+                                let _ = dl_m;
+                            } else if !model_ok {
+                                if theme::tool_button(
+                                    ui,
+                                    Some(Icon::Download),
+                                    &format!(
+                                        "{} (ggml-{model_name}.bin)",
+                                        lang.pick("1-Click Download Model", "Baixar Modelo em 1-Clique")
+                                    ),
+                                    true,
+                                    pal,
+                                )
+                                .clicked()
+                                {
+                                    app.start_whisper_model_download(&model_name);
                                 }
-                            });
+                            }
+                        });
                     });
-                    ui.add_space(14.0);
-                    if action_button(ui, "Generate Subtitles", !app.conv_input_file.is_empty(), accent)
-                    {
-                        let stem = file_stem_or(&app.conv_input_file, "transcript");
-                        let desired = Path::new(&app.settings.my_library_path)
-                            .join(format!("{stem}.{}", app.conv_trans_format));
-                        let out = backend::unique_output_path(&desired, &[]);
-                        let out_str = out.to_string_lossy().to_string();
-                        let id = app.next_id;
-                        app.next_id += 1;
-                        app.converter_tasks.insert(
-                            0,
-                            crate::models::ConverterTask {
-                                id,
-                                tool: ConverterTool::Transcribe,
-                                input_label: app.conv_input_file.clone(),
-                                output_path: out_str.clone(),
-                                status: TaskStatus::Running,
-                                progress: 0.1,
-                                duration_sec: None,
-                                elapsed_sec: 0,
-                                error: None,
-                            },
-                        );
-                        app.queue_expanded = true;
-                        backend::spawn_transcribe_task(
+
+                ui.add_space(12.0);
+                if action_button(
+                    ui,
+                    lang.pick("Generate Subtitles", "Gerar Legendas"),
+                    !app.conv_input_file.is_empty(),
+                    accent,
+                ) {
+                    let stem = file_stem_or(&app.conv_input_file, "transcript");
+                    let desired = Path::new(&app.settings.my_library_path)
+                        .join(format!("{stem}.{}", app.conv_trans_format));
+                    let out = backend::unique_output_path(&desired, &[]);
+                    let out_str = out.to_string_lossy().to_string();
+                    let id = app.next_id;
+                    app.next_id += 1;
+                    app.converter_tasks.insert(
+                        0,
+                        models::ConverterTask {
                             id,
-                            app.conv_input_file.clone(),
-                            out_str,
-                            app.conv_trans_format.clone(),
-                            app.conv_trans_lang.clone(),
-                            app.settings.whisper_model_size.clone(),
-                            app.runtime_tools.whisper_path.clone(),
-                            app.worker_tx.clone(),
-                        );
-                    }
-                }
-                ConverterTool::Tts => {
-                    ui.label("Narration script:");
-                    ui.add(
-                        egui::TextEdit::multiline(&mut app.conv_tts_text)
-                            .desired_rows(4)
-                            .desired_width(f32::INFINITY),
+                            tool: ConverterTool::Transcribe,
+                            input_label: app.conv_input_file.clone(),
+                            output_path: out_str.clone(),
+                            status: TaskStatus::Running,
+                            progress: 0.1,
+                            duration_sec: None,
+                            elapsed_sec: 0,
+                            error: None,
+                        },
                     );
+                    app.queue_expanded = true;
+                    backend::spawn_transcribe_task(
+                        id,
+                        app.conv_input_file.clone(),
+                        out_str,
+                        app.conv_trans_format.clone(),
+                        app.conv_trans_lang.clone(),
+                        app.settings.whisper_model_size.clone(),
+                        app.settings.whisper_diarize_default,
+                        lang,
+                        app.worker_tx.clone(),
+                    );
+                }
+            }
+            ConverterTool::Tts => {
+                ui.label(lang.pick("Narration script:", "Texto para narracao:"));
+                ui.add(
+                    egui::TextEdit::multiline(&mut app.conv_tts_text)
+                        .desired_rows(4)
+                        .desired_width(f32::INFINITY),
+                );
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    ui.label(lang.pick("Voice:", "Voz:"));
+                    egui::ComboBox::from_id_salt("vc_tts_voice")
+                        .width(235.0)
+                        .selected_text(&app.conv_tts_voice)
+                        .show_ui(ui, |ui| {
+                            for v in [
+                                "en_US - Default Voice (Female)",
+                                "en_US - Male Voice",
+                                "en_GB - British Voice",
+                                "pt_BR - Voz Brasil (Female)",
+                                "pt_BR - Voz Brasil (Male)",
+                                "es_ES - Voz Espanol",
+                            ] {
+                                ui.selectable_value(&mut app.conv_tts_voice, v.into(), v);
+                            }
+                        });
                     ui.add_space(8.0);
-                    ui.horizontal(|ui| {
-                        ui.label("Voice:");
-                        egui::ComboBox::from_id_salt("vc_tts_voice")
-                            .width(240.0)
-                            .selected_text(&app.conv_tts_voice)
-                            .show_ui(ui, |ui| {
-                                for v in [
-                                    "en_US · Lessac (Medium)",
-                                    "en_GB · Alba (Medium)",
-                                    "pt_BR · Faber (Medium)",
-                                    "es_ES · Davefx (Medium)",
-                                ] {
-                                    ui.selectable_value(&mut app.conv_tts_voice, v.into(), v);
-                                }
-                            });
-                        ui.add_space(10.0);
-                        ui.label("Speaker ID:");
-                        ui.add(egui::DragValue::new(&mut app.conv_tts_speaker).range(0..=8));
-                    });
-                    ui.add_space(14.0);
-                    if action_button(
-                        ui,
-                        "Synthesize Speech",
-                        !app.conv_tts_text.trim().is_empty(),
-                        accent,
-                    ) {
-                        let desired =
-                            Path::new(&app.settings.my_library_path).join("tts-narration.wav");
-                        let out = backend::unique_output_path(&desired, &[]);
-                        let out_str = out.to_string_lossy().to_string();
-                        let id = app.next_id;
-                        app.next_id += 1;
-                        app.converter_tasks.insert(
-                            0,
-                            crate::models::ConverterTask {
-                                id,
-                                tool: ConverterTool::Tts,
-                                input_label: app.conv_tts_voice.clone(),
-                                output_path: out_str.clone(),
-                                status: TaskStatus::Running,
-                                progress: 0.2,
-                                duration_sec: Some(3),
-                                elapsed_sec: 0,
-                                error: None,
-                            },
-                        );
-                        app.queue_expanded = true;
-                        backend::spawn_tts_task(
+                    ui.label(lang.pick("Format:", "Formato:"));
+                    ui.selectable_value(&mut app.conv_tts_format, "wav".into(), "WAV");
+                    ui.selectable_value(&mut app.conv_tts_format, "mp3".into(), "MP3");
+                    ui.add_space(8.0);
+                    ui.label("ID:");
+                    ui.add(egui::DragValue::new(&mut app.conv_tts_speaker).range(0..=8));
+                });
+                ui.add_space(14.0);
+                if action_button(
+                    ui,
+                    lang.pick("Synthesize Speech", "Sintetizar Voz"),
+                    !app.conv_tts_text.trim().is_empty(),
+                    accent,
+                ) {
+                    let ext = if app.conv_tts_format == "mp3" {
+                        "mp3"
+                    } else {
+                        "wav"
+                    };
+                    let desired = Path::new(&app.settings.my_library_path)
+                        .join(format!("tts-narration.{ext}"));
+                    let out = backend::unique_output_path(&desired, &[]);
+                    let out_str = out.to_string_lossy().to_string();
+                    let id = app.next_id;
+                    app.next_id += 1;
+                    app.converter_tasks.insert(
+                        0,
+                        models::ConverterTask {
                             id,
-                            app.conv_tts_text.clone(),
-                            out_str,
-                            app.worker_tx.clone(),
-                        );
-                    }
+                            tool: ConverterTool::Tts,
+                            input_label: app.conv_tts_voice.clone(),
+                            output_path: out_str.clone(),
+                            status: TaskStatus::Running,
+                            progress: 0.2,
+                            duration_sec: None,
+                            elapsed_sec: 0,
+                            error: None,
+                        },
+                    );
+                    app.queue_expanded = true;
+                    backend::spawn_tts_task(
+                        id,
+                        app.conv_tts_text.clone(),
+                        app.conv_tts_voice.clone(),
+                        out_str,
+                        lang,
+                        app.worker_tx.clone(),
+                    );
                 }
             }
         });
 }
 
 fn action_button(ui: &mut Ui, label: &str, enabled: bool, color: Color32) -> bool {
-    ui.add_enabled(
-        enabled,
-        egui::Button::new(
-            egui::RichText::new(format!("▶  {label}"))
-                .size(14.0)
-                .strong()
-                .color(Color32::WHITE),
-        )
-        .fill(color)
-        .corner_radius(CornerRadius::same(10))
-        .min_size(Vec2::new(190.0, 40.0)),
-    )
-    .clicked()
+    let font = egui::FontId::proportional(14.0);
+    let text_col = if enabled {
+        Color32::WHITE
+    } else {
+        Color32::from_rgba_unmultiplied(255, 255, 255, 115)
+    };
+    let galley = ui.painter().layout_no_wrap(label.to_string(), font, text_col);
+    let desired = Vec2::new((galley.size().x + 54.0).max(190.0), 40.0);
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (rect, resp) = ui.allocate_exact_size(desired, sense);
+    let fill = if !enabled {
+        theme::with_alpha(color, 95)
+    } else if resp.hovered() {
+        theme::brighten(color, 18)
+    } else {
+        color
+    };
+    ui.painter().rect_filled(rect, CornerRadius::same(10), fill);
+    let ic_rect = Rect::from_center_size(
+        Pos2::new(rect.left() + 20.0, rect.center().y),
+        Vec2::splat(16.0),
+    );
+    icons::paint_icon(ui.painter(), ic_rect, Icon::Play, 14.0, text_col);
+    ui.painter().galley(
+        Pos2::new(rect.left() + 34.0, rect.center().y - galley.size().y * 0.5),
+        galley,
+        text_col,
+    );
+    enabled && resp.clicked()
 }
 
 fn file_stem_or(path: &str, fallback: &str) -> String {
@@ -1925,6 +2321,7 @@ fn file_stem_or(path: &str, fallback: &str) -> String {
 }
 
 pub fn draw_screen_recorder(app: &mut MediaCatcherApp, ui: &mut Ui, pal: &Palette) {
+    let lang = app.lang();
     let page_rect = ui.available_rect_before_wrap();
     ui.painter()
         .rect_filled(page_rect, CornerRadius::same(12), pal.page_bg);
@@ -1938,7 +2335,7 @@ pub fn draw_screen_recorder(app: &mut MediaCatcherApp, ui: &mut Ui, pal: &Palett
         theme::module_header(
             ui,
             Icon::Monitor,
-            "Screen Recorder",
+            AppModule::Recorder.header_title(lang),
             pal.module_recorder,
             pal,
             |_| {},
@@ -1953,7 +2350,6 @@ pub fn draw_screen_recorder(app: &mut MediaCatcherApp, ui: &mut Ui, pal: &Palett
                 ui.vertical(|ui| {
                     ui.set_width(inner.max(300.0));
 
-                    // Source card (`_y` in index-NZIC7WSR.js)
                     theme::card_frame(pal, 16).show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.horizontal(|ui| {
@@ -1969,9 +2365,13 @@ pub fn draw_screen_recorder(app: &mut MediaCatcherApp, ui: &mut Ui, pal: &Palett
                             ui.vertical(|ui| {
                                 ui.label(
                                     egui::RichText::new(match app.sr_mode.as_str() {
-                                        "window" => "WINDOW CAPTURE",
-                                        "area" => "CUSTOM AREA",
-                                        _ => "FULL SCREEN",
+                                        "window" => {
+                                            lang.pick("WINDOW CAPTURE", "CAPTURA DE JANELA")
+                                        }
+                                        "area" => {
+                                            lang.pick("CUSTOM AREA", "AREA PERSONALIZADA")
+                                        }
+                                        _ => lang.pick("FULL SCREEN", "TELA INTEIRA"),
                                     })
                                     .size(11.0)
                                     .strong()
@@ -1983,7 +2383,11 @@ pub fn draw_screen_recorder(app: &mut MediaCatcherApp, ui: &mut Ui, pal: &Palett
                                         app.sr_area_w, app.sr_area_h, app.sr_area_x, app.sr_area_y
                                     )
                                 } else {
-                                    "Primary Display · Desktop Capture".to_string()
+                                    lang.pick(
+                                        "Primary Display - Hardware Desktop Capture",
+                                        "Monitor Principal - Captura Real de Tela",
+                                    )
+                                    .to_string()
                                 };
                                 ui.label(egui::RichText::new(desc).size(14.0).strong());
                             });
@@ -1991,9 +2395,9 @@ pub fn draw_screen_recorder(app: &mut MediaCatcherApp, ui: &mut Ui, pal: &Palett
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
                                     for (m, lbl) in [
-                                        ("area", "Custom area"),
-                                        ("window", "Window"),
-                                        ("full", "Full Screen"),
+                                        ("area", lang.pick("Custom area", "Area")),
+                                        ("window", lang.pick("Window", "Janela")),
+                                        ("full", lang.pick("Full Screen", "Tela Inteira")),
                                     ] {
                                         if ui
                                             .add_enabled(
@@ -2030,9 +2434,9 @@ pub fn draw_screen_recorder(app: &mut MediaCatcherApp, ui: &mut Ui, pal: &Palett
                                 ui.add(egui::DragValue::new(&mut app.sr_area_x).range(0..=3840));
                                 ui.label("Y:");
                                 ui.add(egui::DragValue::new(&mut app.sr_area_y).range(0..=2160));
-                                ui.label("Width:");
+                                ui.label(lang.pick("Width:", "Largura:"));
                                 ui.add(egui::DragValue::new(&mut app.sr_area_w).range(64..=3840));
-                                ui.label("Height:");
+                                ui.label(lang.pick("Height:", "Altura:"));
                                 ui.add(egui::DragValue::new(&mut app.sr_area_h).range(64..=2160));
                             });
                         }
@@ -2040,29 +2444,44 @@ pub fn draw_screen_recorder(app: &mut MediaCatcherApp, ui: &mut Ui, pal: &Palett
 
                     ui.add_space(12.0);
 
-                    // Quality, Frame rate, Audio, Auto-stop, Shortcuts card
                     theme::card_frame(pal, 16).show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.horizontal(|ui| {
                             ui.vertical(|ui| {
-                                ui.label(egui::RichText::new("QUALITY").size(11.0).color(pal.text_2));
+                                ui.label(
+                                    egui::RichText::new(lang.pick("QUALITY", "QUALIDADE"))
+                                        .size(11.0)
+                                        .color(pal.text_2),
+                                );
                                 egui::ComboBox::from_id_salt("sr_qual_cb")
                                     .width(150.0)
                                     .selected_text(match app.sr_quality.as_str() {
-                                        "low" => "Low (CRF 28)",
-                                        "medium" => "Medium (CRF 23)",
-                                        _ => "High (CRF 20)",
+                                        "low" => lang.pick("Low (CRF 28)", "Baixa (CRF 28)"),
+                                        "medium" => lang.pick("Medium (CRF 23)", "Media (CRF 23)"),
+                                        _ => lang.pick("High (CRF 20)", "Alta (CRF 20)"),
                                     })
                                     .show_ui(ui, |ui| {
-                                        ui.selectable_value(&mut app.sr_quality, "high".into(), "High (CRF 20)");
-                                        ui.selectable_value(&mut app.sr_quality, "medium".into(), "Medium (CRF 23)");
-                                        ui.selectable_value(&mut app.sr_quality, "low".into(), "Low (CRF 28)");
+                                        ui.selectable_value(
+                                            &mut app.sr_quality,
+                                            "high".into(),
+                                            lang.pick("High (CRF 20)", "Alta (CRF 20)"),
+                                        );
+                                        ui.selectable_value(
+                                            &mut app.sr_quality,
+                                            "medium".into(),
+                                            lang.pick("Medium (CRF 23)", "Media (CRF 23)"),
+                                        );
+                                        ui.selectable_value(
+                                            &mut app.sr_quality,
+                                            "low".into(),
+                                            lang.pick("Low (CRF 28)", "Baixa (CRF 28)"),
+                                        );
                                     });
                             });
                             ui.add_space(14.0);
                             ui.vertical(|ui| {
                                 ui.label(
-                                    egui::RichText::new("FRAME RATE")
+                                    egui::RichText::new(lang.pick("FRAME RATE", "TAXA DE QUADROS"))
                                         .size(11.0)
                                         .color(pal.text_2),
                                 );
@@ -2081,20 +2500,47 @@ pub fn draw_screen_recorder(app: &mut MediaCatcherApp, ui: &mut Ui, pal: &Palett
                             });
                             ui.add_space(14.0);
                             ui.vertical(|ui| {
-                                ui.label(egui::RichText::new("AUDIO").size(11.0).color(pal.text_2));
+                                ui.label(
+                                    egui::RichText::new(lang.pick("AUDIO", "AUDIO"))
+                                        .size(11.0)
+                                        .color(pal.text_2),
+                                );
+                                let aud_lbl = match app.sr_audio_source.as_str() {
+                                    "system" => lang.pick("System audio", "Audio do sistema"),
+                                    "mic" => lang.pick("Microphone", "Microfone"),
+                                    "both" => lang.pick(
+                                        "System audio + microphone",
+                                        "Sistema + microfone",
+                                    ),
+                                    _ => lang.pick("None", "Nenhum"),
+                                };
                                 egui::ComboBox::from_id_salt("sr_aud_cb")
                                     .width(210.0)
-                                    .selected_text(match app.sr_audio_source.as_str() {
-                                        "none" => "None",
-                                        "mic" => "Microphone",
-                                        "both" => "System audio + microphone",
-                                        _ => "System audio",
-                                    })
+                                    .selected_text(aud_lbl)
                                     .show_ui(ui, |ui| {
-                                        ui.selectable_value(&mut app.sr_audio_source, "none".into(), "None");
-                                        ui.selectable_value(&mut app.sr_audio_source, "system".into(), "System audio");
-                                        ui.selectable_value(&mut app.sr_audio_source, "mic".into(), "Microphone");
-                                        ui.selectable_value(&mut app.sr_audio_source, "both".into(), "System audio + microphone");
+                                        ui.selectable_value(
+                                            &mut app.sr_audio_source,
+                                            "none".into(),
+                                            lang.pick("None", "Nenhum"),
+                                        );
+                                        ui.selectable_value(
+                                            &mut app.sr_audio_source,
+                                            "system".into(),
+                                            lang.pick("System audio", "Audio do sistema"),
+                                        );
+                                        ui.selectable_value(
+                                            &mut app.sr_audio_source,
+                                            "mic".into(),
+                                            lang.pick("Microphone", "Microfone"),
+                                        );
+                                        ui.selectable_value(
+                                            &mut app.sr_audio_source,
+                                            "both".into(),
+                                            lang.pick(
+                                                "System audio + microphone",
+                                                "Sistema + microfone",
+                                            ),
+                                        );
                                     });
                             });
                         });
@@ -2103,16 +2549,22 @@ pub fn draw_screen_recorder(app: &mut MediaCatcherApp, ui: &mut Ui, pal: &Palett
                         ui.separator();
                         ui.add_space(8.0);
                         ui.horizontal(|ui| {
-                            ui.checkbox(&mut app.sr_auto_stop, "Auto-stop after");
+                            ui.checkbox(
+                                &mut app.sr_auto_stop,
+                                lang.pick("Auto-stop after", "Parar apos"),
+                            );
                             ui.add_enabled(
                                 app.sr_auto_stop && !is_rec,
                                 egui::DragValue::new(&mut app.sr_auto_stop_minutes).range(1..=480),
                             );
-                            ui.label(egui::RichText::new("minutes").color(pal.text_2));
+                            ui.label(
+                                egui::RichText::new(lang.pick("minutes", "minutos"))
+                                    .color(pal.text_2),
+                            );
                             ui.add_space(20.0);
                             ui.label(
                                 egui::RichText::new(
-                                    "Pause: Ctrl+Shift+F8  ·  Stop: Ctrl+Shift+F9",
+                                    "Pause: Ctrl+Shift+F8  |  Stop: Ctrl+Shift+F9",
                                 )
                                 .size(12.0)
                                 .monospace()
@@ -2123,7 +2575,6 @@ pub fn draw_screen_recorder(app: &mut MediaCatcherApp, ui: &mut Ui, pal: &Palett
 
                     ui.add_space(12.0);
 
-                    // 96x96 circular REC button + 38px monospace timer (`my` in index-NZIC7WSR.js)
                     theme::card_frame(pal, 18).show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.horizontal(|ui| {
@@ -2136,9 +2587,13 @@ pub fn draw_screen_recorder(app: &mut MediaCatcherApp, ui: &mut Ui, pal: &Palett
                             };
                             ui.painter().circle_filled(rec_rect.center(), 46.0, btn_col);
                             if is_rec {
-                                let sq = Rect::from_center_size(rec_rect.center(), Vec2::splat(28.0));
-                                ui.painter()
-                                    .rect_filled(sq, CornerRadius::same(4), Color32::WHITE);
+                                icons::paint_icon(
+                                    ui.painter(),
+                                    rec_rect,
+                                    Icon::Stop,
+                                    34.0,
+                                    Color32::WHITE,
+                                );
                             } else {
                                 let g = ui.painter().layout_no_wrap(
                                     "REC".into(),
@@ -2174,8 +2629,11 @@ pub fn draw_screen_recorder(app: &mut MediaCatcherApp, ui: &mut Ui, pal: &Palett
                                         &app.settings.my_library_path,
                                         app.sr_fps,
                                         &app.sr_quality,
+                                        &app.sr_audio_source,
+                                        &app.audio_devices,
                                         area,
                                         auto_s,
+                                        lang,
                                     ) {
                                         Ok(rec) => app.active_recording = Some(rec),
                                         Err(e) => app.show_toast(e),
@@ -2227,9 +2685,15 @@ pub fn draw_screen_recorder(app: &mut MediaCatcherApp, ui: &mut Ui, pal: &Palett
                                 );
                                 ui.label(
                                     egui::RichText::new(if is_rec {
-                                        "Recording in progress…"
+                                        lang.pick(
+                                            "Recording in progress...",
+                                            "Gravacao em andamento...",
+                                        )
                                     } else {
-                                        "Click REC to start recording"
+                                        lang.pick(
+                                            "Click REC to start recording",
+                                            "Clique em REC para iniciar a gravacao",
+                                        )
                                     })
                                     .size(12.0)
                                     .color(pal.text_2),
@@ -2239,7 +2703,7 @@ pub fn draw_screen_recorder(app: &mut MediaCatcherApp, ui: &mut Ui, pal: &Palett
                     });
 
                     ui.add_space(14.0);
-                    draw_recent_recordings_section(ui, &app.sr_recent, Icon::Monitor, pal);
+                    draw_recent_recordings_section(ui, &app.sr_recent, Icon::Monitor, lang, pal);
                 });
             });
             ui.add_space(16.0);
@@ -2248,6 +2712,7 @@ pub fn draw_screen_recorder(app: &mut MediaCatcherApp, ui: &mut Ui, pal: &Palett
 }
 
 pub fn draw_audio_capture(app: &mut MediaCatcherApp, ui: &mut Ui, pal: &Palette) {
+    let lang = app.lang();
     let page_rect = ui.available_rect_before_wrap();
     ui.painter()
         .rect_filled(page_rect, CornerRadius::same(12), pal.page_bg);
@@ -2261,7 +2726,7 @@ pub fn draw_audio_capture(app: &mut MediaCatcherApp, ui: &mut Ui, pal: &Palette)
         theme::module_header(
             ui,
             Icon::Microphone,
-            "Audio Capture",
+            AppModule::Audio.header_title(lang),
             pal.module_audio,
             pal,
             |_| {},
@@ -2280,13 +2745,21 @@ pub fn draw_audio_capture(app: &mut MediaCatcherApp, ui: &mut Ui, pal: &Palette)
                         ui.horizontal(|ui| {
                             ui.vertical(|ui| {
                                 ui.label(
-                                    egui::RichText::new("AUDIO DEVICE")
-                                        .size(11.0)
-                                        .color(pal.text_2),
+                                    egui::RichText::new(lang.pick(
+                                        "AUDIO DEVICE",
+                                        "DISPOSITIVO DE AUDIO",
+                                    ))
+                                    .size(11.0)
+                                    .color(pal.text_2),
                                 );
+                                let sel_txt = if app.ac_selected_device.is_empty() {
+                                    lang.pick("(no audio input detected)", "(nenhuma entrada detectada)")
+                                } else {
+                                    app.ac_selected_device.as_str()
+                                };
                                 egui::ComboBox::from_id_salt("ac_dev_cb")
                                     .width(240.0)
-                                    .selected_text(&app.ac_selected_device)
+                                    .selected_text(sel_txt)
                                     .show_ui(ui, |ui| {
                                         for d in &app.audio_devices {
                                             ui.selectable_value(
@@ -2297,11 +2770,24 @@ pub fn draw_audio_capture(app: &mut MediaCatcherApp, ui: &mut Ui, pal: &Palette)
                                         }
                                     });
                             });
-                            ui.add_space(14.0);
+                            if theme::icon_button(
+                                ui,
+                                30.0,
+                                Icon::Refresh,
+                                15.0,
+                                pal.text_2,
+                                lang.pick("Refresh audio devices", "Atualizar dispositivos"),
+                                pal,
+                            )
+                            .clicked()
+                            {
+                                app.refresh_devices();
+                            }
+                            ui.add_space(10.0);
                             ui.vertical(|ui| {
                                 ui.label(egui::RichText::new("CODEC").size(11.0).color(pal.text_2));
                                 egui::ComboBox::from_id_salt("ac_codec_cb")
-                                    .width(160.0)
+                                    .width(150.0)
                                     .selected_text(app.ac_codec.to_uppercase())
                                     .show_ui(ui, |ui| {
                                         ui.selectable_value(&mut app.ac_codec, "mp3".into(), "MP3");
@@ -2309,7 +2795,7 @@ pub fn draw_audio_capture(app: &mut MediaCatcherApp, ui: &mut Ui, pal: &Palette)
                                         ui.selectable_value(
                                             &mut app.ac_codec,
                                             "wav".into(),
-                                            "WAV (uncompressed)",
+                                            "WAV (PCM)",
                                         );
                                         ui.selectable_value(
                                             &mut app.ac_codec,
@@ -2328,7 +2814,7 @@ pub fn draw_audio_capture(app: &mut MediaCatcherApp, ui: &mut Ui, pal: &Palette)
                                             .color(pal.text_2),
                                     );
                                     egui::ComboBox::from_id_salt("ac_br_cb")
-                                        .width(130.0)
+                                        .width(120.0)
                                         .selected_text(format!("{} kbps", app.ac_bitrate))
                                         .show_ui(ui, |ui| {
                                             for b in [96u32, 128, 160, 192, 256, 320] {
@@ -2350,12 +2836,18 @@ pub fn draw_audio_capture(app: &mut MediaCatcherApp, ui: &mut Ui, pal: &Palette)
                         ui.horizontal(|ui| {
                             let (btn_r, btn_resp) =
                                 ui.allocate_exact_size(Vec2::splat(96.0), Sense::click());
-                            let col = if is_rec { pal.danger } else { pal.module_audio };
+                            let col = if is_rec {
+                                pal.danger
+                            } else {
+                                pal.module_audio
+                            };
                             ui.painter().circle_filled(btn_r.center(), 46.0, col);
                             if is_rec {
-                                ui.painter().rect_filled(
-                                    Rect::from_center_size(btn_r.center(), Vec2::splat(28.0)),
-                                    CornerRadius::same(4),
+                                icons::paint_icon(
+                                    ui.painter(),
+                                    btn_r,
+                                    Icon::Stop,
+                                    34.0,
                                     Color32::WHITE,
                                 );
                             } else {
@@ -2376,6 +2868,7 @@ pub fn draw_audio_capture(app: &mut MediaCatcherApp, ui: &mut Ui, pal: &Palette)
                                         &app.ac_selected_device,
                                         &app.ac_codec,
                                         app.ac_bitrate,
+                                        lang,
                                     ) {
                                         Ok(r) => app.active_recording = Some(r),
                                         Err(e) => app.show_toast(e),
@@ -2400,9 +2893,20 @@ pub fn draw_audio_capture(app: &mut MediaCatcherApp, ui: &mut Ui, pal: &Palette)
                                 );
                                 ui.label(
                                     egui::RichText::new(if is_rec {
-                                        "Recording in progress…"
+                                        lang.pick(
+                                            "Recording in progress...",
+                                            "Gravacao em andamento...",
+                                        )
+                                    } else if app.audio_devices.is_empty() {
+                                        lang.pick(
+                                            "No microphone or loopback source detected",
+                                            "Nenhum microfone ou fonte de loopback detectado",
+                                        )
                                     } else {
-                                        "Press the button to start recording"
+                                        lang.pick(
+                                            "Press the button to start recording",
+                                            "Pressione o botao para iniciar a gravacao",
+                                        )
                                     })
                                     .size(12.0)
                                     .color(pal.text_2),
@@ -2412,7 +2916,7 @@ pub fn draw_audio_capture(app: &mut MediaCatcherApp, ui: &mut Ui, pal: &Palette)
                     });
 
                     ui.add_space(14.0);
-                    draw_recent_recordings_section(ui, &app.ac_recent, Icon::Music, pal);
+                    draw_recent_recordings_section(ui, &app.ac_recent, Icon::Music, lang, pal);
                 });
             });
             ui.add_space(16.0);
@@ -2421,6 +2925,7 @@ pub fn draw_audio_capture(app: &mut MediaCatcherApp, ui: &mut Ui, pal: &Palette)
 }
 
 pub fn draw_device_capture(app: &mut MediaCatcherApp, ui: &mut Ui, pal: &Palette) {
+    let lang = app.lang();
     let page_rect = ui.available_rect_before_wrap();
     ui.painter()
         .rect_filled(page_rect, CornerRadius::same(12), pal.page_bg);
@@ -2429,12 +2934,13 @@ pub fn draw_device_capture(app: &mut MediaCatcherApp, ui: &mut Ui, pal: &Palette
         .active_recording
         .as_ref()
         .is_some_and(|r| r.kind == "device");
+    let disp_lib = app.display_library_path();
 
     ui.allocate_new_ui(egui::UiBuilder::new().max_rect(page_rect), |ui| {
         theme::module_header(
             ui,
             Icon::Camera,
-            "Device Capture",
+            AppModule::Device.header_title(lang),
             pal.module_device,
             pal,
             |_| {},
@@ -2449,7 +2955,6 @@ pub fn draw_device_capture(app: &mut MediaCatcherApp, ui: &mut Ui, pal: &Palette
             Vec2::new(right_w, body.height()),
         );
 
-        // Left: 320px black camera preview + recent recordings (`fy` in index-NZIC7WSR.js)
         let mut l_ui = ui.new_child(egui::UiBuilder::new().max_rect(left_r));
         let (prev_r, _) = l_ui.allocate_exact_size(Vec2::new(left_w, 290.0), Sense::hover());
         l_ui.painter()
@@ -2461,8 +2966,17 @@ pub fn draw_device_capture(app: &mut MediaCatcherApp, ui: &mut Ui, pal: &Palette
             42.0,
             Color32::from_gray(95),
         );
+        let preview_caption = if app.dc_video_device.is_empty() {
+            lang.pick(
+                "No camera connected - connect a webcam and click Refresh",
+                "Nenhuma camera conectada - conecte uma webcam e clique em Atualizar",
+            )
+            .to_string()
+        } else {
+            format!("{} - {}", app.dc_video_device, app.dc_resolution)
+        };
         let label_galley = l_ui.painter().layout_no_wrap(
-            format!("{} · {}", app.dc_video_device, app.dc_resolution),
+            preview_caption,
             egui::FontId::proportional(12.5),
             Color32::from_gray(145),
         );
@@ -2484,7 +2998,7 @@ pub fn draw_device_capture(app: &mut MediaCatcherApp, ui: &mut Ui, pal: &Palette
             l_ui.painter()
                 .rect_filled(badge, CornerRadius::same(4), pal.danger);
             let bg = l_ui.painter().layout_no_wrap(
-                format!("REC · {}", backend::format_duration(elapsed)),
+                format!("REC - {}", backend::format_duration(elapsed)),
                 egui::FontId::proportional(11.0),
                 Color32::WHITE,
             );
@@ -2495,35 +3009,75 @@ pub fn draw_device_capture(app: &mut MediaCatcherApp, ui: &mut Ui, pal: &Palette
         egui::ScrollArea::vertical()
             .id_salt("dc_recent_scroll")
             .show(&mut l_ui, |ui| {
-                draw_recent_recordings_section(ui, &app.dc_recent, Icon::Camera, pal);
+                draw_recent_recordings_section(ui, &app.dc_recent, Icon::Camera, lang, pal);
             });
 
-        // Right 340px controls column
         let mut r_ui = ui.new_child(egui::UiBuilder::new().max_rect(right_r));
         theme::card_frame(pal, 14).show(&mut r_ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.label(egui::RichText::new("Video device").size(11.5).color(pal.text_2));
+            ui.horizontal(|ui| {
+                ui.label(
+                    egui::RichText::new(lang.pick("Video device", "Dispositivo de video"))
+                        .size(11.5)
+                        .color(pal.text_2),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if theme::tool_button(
+                        ui,
+                        Some(Icon::Refresh),
+                        lang.pick("Refresh", "Atualizar"),
+                        false,
+                        pal,
+                    )
+                    .clicked()
+                    {
+                        app.refresh_devices();
+                    }
+                });
+            });
+            let v_txt = if app.dc_video_device.is_empty() {
+                lang.pick("(no camera detected)", "(nenhuma camera detectada)")
+            } else {
+                app.dc_video_device.as_str()
+            };
             egui::ComboBox::from_id_salt("dc_vid_cb")
                 .width(ui.available_width())
-                .selected_text(&app.dc_video_device)
+                .selected_text(v_txt)
                 .show_ui(ui, |ui| {
                     for v in &app.video_devices {
                         ui.selectable_value(&mut app.dc_video_device, v.clone(), v);
                     }
                 });
             ui.add_space(8.0);
-            ui.label(egui::RichText::new("Audio device").size(11.5).color(pal.text_2));
+            ui.label(
+                egui::RichText::new(lang.pick("Audio device", "Dispositivo de audio"))
+                    .size(11.5)
+                    .color(pal.text_2),
+            );
+            let a_txt = if app.dc_audio_device.is_empty() {
+                lang.pick("(no audio)", "(sem audio)")
+            } else {
+                app.dc_audio_device.as_str()
+            };
             egui::ComboBox::from_id_salt("dc_aud_cb")
                 .width(ui.available_width())
-                .selected_text(&app.dc_audio_device)
+                .selected_text(a_txt)
                 .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut app.dc_audio_device, String::new(), "(no audio)");
+                    ui.selectable_value(
+                        &mut app.dc_audio_device,
+                        String::new(),
+                        lang.pick("(no audio)", "(sem audio)"),
+                    );
                     for a in &app.audio_devices {
                         ui.selectable_value(&mut app.dc_audio_device, a.clone(), a);
                     }
                 });
             ui.add_space(8.0);
-            ui.label(egui::RichText::new("Resolution").size(11.5).color(pal.text_2));
+            ui.label(
+                egui::RichText::new(lang.pick("Resolution", "Resolucao"))
+                    .size(11.5)
+                    .color(pal.text_2),
+            );
             egui::ComboBox::from_id_salt("dc_res_cb")
                 .width(ui.available_width())
                 .selected_text(&app.dc_resolution)
@@ -2546,12 +3100,12 @@ pub fn draw_device_capture(app: &mut MediaCatcherApp, ui: &mut Ui, pal: &Palette
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
                     ui.set_max_width(240.0);
-                    ui.label(egui::RichText::new("Output folder").size(11.0).color(pal.text_2));
                     ui.label(
-                        egui::RichText::new(&app.settings.my_library_path)
-                            .size(11.5)
-                            .monospace(),
+                        egui::RichText::new(lang.pick("Output folder", "Pasta de saida"))
+                            .size(11.0)
+                            .color(pal.text_2),
                     );
+                    ui.label(egui::RichText::new(&disp_lib).size(11.5).monospace());
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if theme::icon_button(
@@ -2560,7 +3114,7 @@ pub fn draw_device_capture(app: &mut MediaCatcherApp, ui: &mut Ui, pal: &Palette
                         Icon::FolderOpen,
                         15.0,
                         pal.warning,
-                        "Change output folder",
+                        lang.pick("Change output folder", "Alterar pasta de saida"),
                         pal,
                     )
                     .clicked()
@@ -2582,9 +3136,9 @@ pub fn draw_device_capture(app: &mut MediaCatcherApp, ui: &mut Ui, pal: &Palette
                 .as_ref()
                 .map(|r| r.elapsed_seconds())
                 .unwrap_or(0);
-            format!("STOP ({})", backend::format_duration(e))
+            format!("{} ({})", lang.pick("STOP", "PARAR"), backend::format_duration(e))
         } else {
-            "Start Recording".to_string()
+            lang.pick("Start Recording", "Iniciar Gravacao").to_string()
         };
         if r_ui
             .add(
@@ -2612,6 +3166,7 @@ pub fn draw_device_capture(app: &mut MediaCatcherApp, ui: &mut Ui, pal: &Palette
                     &app.dc_video_device,
                     &app.dc_audio_device,
                     &app.dc_resolution,
+                    lang,
                 ) {
                     Ok(rec) => app.active_recording = Some(rec),
                     Err(e) => app.show_toast(e),
@@ -2623,14 +3178,19 @@ pub fn draw_device_capture(app: &mut MediaCatcherApp, ui: &mut Ui, pal: &Palette
 
 fn draw_recent_recordings_section(
     ui: &mut Ui,
-    items: &[crate::models::LibraryItem],
+    items: &[models::LibraryItem],
     icon: Icon,
+    lang: Lang,
     pal: &Palette,
 ) {
     ui.horizontal(|ui| {
         let (r, _) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
         icons::paint_icon(ui.painter(), r, Icon::Clock, 16.0, pal.text_2);
-        ui.label(egui::RichText::new("Recent recordings").size(14.0).strong());
+        ui.label(
+            egui::RichText::new(lang.pick("Recent recordings", "Gravacoes recentes"))
+                .size(14.0)
+                .strong(),
+        );
     });
     ui.add_space(6.0);
     if items.is_empty() {
@@ -2644,13 +3204,20 @@ fn draw_recent_recordings_section(
         );
         icons::paint_icon(
             ui.painter(),
-            Rect::from_center_size(Pos2::new(box_r.center().x, box_r.top() + 26.0), Vec2::splat(28.0)),
+            Rect::from_center_size(
+                Pos2::new(box_r.center().x, box_r.top() + 26.0),
+                Vec2::splat(28.0),
+            ),
             icon,
             24.0,
             pal.text_faint,
         );
         let g = ui.painter().layout_no_wrap(
-            "No recordings yet — recordings will appear here".into(),
+            lang.pick(
+                "No recordings yet - recordings will appear here",
+                "Nenhuma gravacao ainda - suas gravacoes aparecerao aqui",
+            )
+            .into(),
             egui::FontId::proportional(12.5),
             pal.text_faint,
         );
@@ -2671,8 +3238,16 @@ fn draw_recent_recordings_section(
                             .color(pal.text_2),
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if theme::icon_button(ui, 26.0, Icon::Play, 15.0, pal.accent, "Play", pal)
-                            .clicked()
+                        if theme::icon_button(
+                            ui,
+                            26.0,
+                            Icon::Play,
+                            15.0,
+                            pal.accent,
+                            lang.pick("Play", "Reproduzir"),
+                            pal,
+                        )
+                        .clicked()
                         {
                             backend::open_in_os(&it.path);
                         }
@@ -2685,6 +3260,7 @@ fn draw_recent_recordings_section(
 }
 
 pub fn draw_link_history(app: &mut MediaCatcherApp, ui: &mut Ui, pal: &Palette) {
+    let lang = app.lang();
     let page_rect = ui.available_rect_before_wrap();
     ui.painter()
         .rect_filled(page_rect, CornerRadius::same(12), pal.page_bg);
@@ -2693,21 +3269,37 @@ pub fn draw_link_history(app: &mut MediaCatcherApp, ui: &mut Ui, pal: &Palette) 
     let mut remove_url: Option<String> = None;
 
     ui.allocate_new_ui(egui::UiBuilder::new().max_rect(page_rect), |ui| {
-        theme::module_header(ui, Icon::Clock, "Link History", pal.accent, pal, |ui| {
-            ui.add_space(10.0);
-            ui.horizontal(|ui| {
-                ui.add(
-                    egui::TextEdit::singleline(&mut app.history_search)
-                        .desired_width((ui.available_width() - 130.0).max(160.0))
-                        .hint_text("Search history…"),
-                );
-                if theme::tool_button(ui, Some(Icon::Trash), "Clear history", false, pal).clicked()
-                {
-                    app.link_history.clear();
-                    backend::save_link_history(&app.link_history);
-                }
-            });
-        });
+        theme::module_header(
+            ui,
+            Icon::Clock,
+            AppModule::LinkHistory.header_title(lang),
+            pal.accent,
+            pal,
+            |ui| {
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    let (s_r, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+                    icons::paint_icon(ui.painter(), s_r, Icon::Search, 14.0, pal.text_faint);
+                    ui.add(
+                        egui::TextEdit::singleline(&mut app.history_search)
+                            .desired_width((ui.available_width() - 150.0).max(160.0))
+                            .hint_text(lang.pick("Search history...", "Pesquisar historico...")),
+                    );
+                    if theme::tool_button(
+                        ui,
+                        Some(Icon::Trash),
+                        lang.pick("Clear history", "Limpar historico"),
+                        false,
+                        pal,
+                    )
+                    .clicked()
+                    {
+                        app.link_history.clear();
+                        backend::save_link_history(&app.link_history);
+                    }
+                });
+            },
+        );
 
         let q = app.history_search.trim().to_lowercase();
         let filtered: Vec<_> = app
@@ -2733,7 +3325,8 @@ pub fn draw_link_history(app: &mut MediaCatcherApp, ui: &mut Ui, pal: &Palette) 
                 faint,
             );
             let g = ui.painter().layout_no_wrap(
-                "No links in history yet".into(),
+                lang.pick("No links in history yet", "Nenhum link no historico ainda")
+                    .into(),
                 egui::FontId::proportional(16.0),
                 faint,
             );
@@ -2771,7 +3364,7 @@ pub fn draw_link_history(app: &mut MediaCatcherApp, ui: &mut Ui, pal: &Palette) 
                                             Icon::Trash,
                                             14.0,
                                             pal.text_2,
-                                            "Remove",
+                                            lang.pick("Remove", "Remover"),
                                             pal,
                                         )
                                         .clicked()
@@ -2781,7 +3374,7 @@ pub fn draw_link_history(app: &mut MediaCatcherApp, ui: &mut Ui, pal: &Palette) 
                                         if theme::tool_button(
                                             ui,
                                             Some(Icon::Download),
-                                            "Load URL",
+                                            lang.pick("Load URL", "Carregar URL"),
                                             false,
                                             pal,
                                         )
@@ -2811,37 +3404,35 @@ pub fn draw_link_history(app: &mut MediaCatcherApp, ui: &mut Ui, pal: &Palette) 
 }
 
 pub fn draw_settings(app: &mut MediaCatcherApp, ctx: &egui::Context, ui: &mut Ui, pal: &Palette) {
+    let lang = app.lang();
     let page_rect = ui.available_rect_before_wrap();
     ui.painter()
         .rect_filled(page_rect, CornerRadius::same(12), pal.page_bg);
 
     let mut changed = false;
+    let mut request_whisper_dl: Option<String> = None;
 
     ui.allocate_new_ui(egui::UiBuilder::new().max_rect(page_rect), |ui| {
-        theme::module_header(ui, Icon::Settings, "Settings", pal.accent, pal, |ui| {
-            ui.add_space(10.0);
-            ui.horizontal_wrapped(|ui| {
-                for tab in SettingsTab::ALL {
-                    let active = app.settings_tab == tab;
-                    let bg = if active {
-                        theme::with_alpha(pal.accent, 42)
-                    } else {
-                        Color32::TRANSPARENT
-                    };
-                    let fg = if active { pal.accent_light } else { pal.text };
-                    if ui
-                        .add(
-                            egui::Button::new(egui::RichText::new(tab.label()).color(fg).strong())
-                                .fill(bg)
-                                .corner_radius(CornerRadius::same(8)),
-                        )
-                        .clicked()
-                    {
-                        app.settings_tab = tab;
+        theme::module_header(
+            ui,
+            Icon::Settings,
+            AppModule::Settings.header_title(lang),
+            pal.accent,
+            pal,
+            |ui| {
+                ui.add_space(10.0);
+                ui.horizontal_wrapped(|ui| {
+                    for tab in SettingsTab::ALL {
+                        let active = app.settings_tab == tab;
+                        if theme::tool_button(ui, Some(tab.icon()), tab.label(lang), active, pal)
+                            .clicked()
+                        {
+                            app.settings_tab = tab;
+                        }
                     }
-                }
-            });
-        });
+                });
+            },
+        );
 
         egui::ScrollArea::vertical().show(ui, |ui| {
             ui.add_space(14.0);
@@ -2853,52 +3444,103 @@ pub fn draw_settings(app: &mut MediaCatcherApp, ctx: &egui::Context, ui: &mut Ui
                         ui.set_width(ui.available_width());
                         match app.settings_tab {
                             SettingsTab::General => {
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        egui::RichText::new(lang.pick(
+                                            "Interface language:",
+                                            "Idioma da interface:",
+                                        ))
+                                        .size(13.5),
+                                    );
+                                    if ui
+                                        .selectable_label(lang == Lang::En, "English (EN)")
+                                        .clicked()
+                                    {
+                                        app.settings.language = "en".into();
+                                        changed = true;
+                                    }
+                                    if ui
+                                        .selectable_label(
+                                            lang == Lang::Pt,
+                                            "Portugues - Brasil (PT)",
+                                        )
+                                        .clicked()
+                                    {
+                                        app.settings.language = "pt".into();
+                                        changed = true;
+                                    }
+                                });
+                                ui.add_space(6.0);
                                 setting_switch_row(
                                     ui,
-                                    "Confirm on close",
+                                    lang.pick("Confirm on close", "Confirmar ao fechar"),
                                     &mut app.settings.confirm_on_close,
                                     pal,
                                     &mut changed,
                                 );
                                 setting_switch_row(
                                     ui,
-                                    "Restore session at startup",
+                                    lang.pick(
+                                        "Restore session at startup",
+                                        "Restaurar sessao ao iniciar",
+                                    ),
                                     &mut app.settings.restore_session,
                                     pal,
                                     &mut changed,
                                 );
                                 setting_switch_row(
                                     ui,
-                                    "Disable links history",
+                                    lang.pick(
+                                        "Disable links history",
+                                        "Desativar historico de links",
+                                    ),
                                     &mut app.settings.disable_links_history,
                                     pal,
                                     &mut changed,
                                 );
                                 setting_switch_row(
                                     ui,
-                                    "Check for updates once a day in the background",
+                                    lang.pick(
+                                        "Check for updates once a day in the background",
+                                        "Verificar atualizacoes diariamente em segundo plano",
+                                    ),
                                     &mut app.settings.auto_update_check,
                                     pal,
                                     &mut changed,
                                 );
                                 setting_switch_row(
                                     ui,
-                                    "Notify when a download completes",
+                                    lang.pick(
+                                        "Notify when a download completes",
+                                        "Notificar quando um download concluir",
+                                    ),
                                     &mut app.settings.notify_on_complete,
                                     pal,
                                     &mut changed,
                                 );
                                 setting_switch_row(
                                     ui,
-                                    "Notify when a download fails",
+                                    lang.pick(
+                                        "Notify when a download fails",
+                                        "Notificar quando um download falhar",
+                                    ),
                                     &mut app.settings.notify_on_error,
                                     pal,
                                     &mut changed,
                                 );
                                 ui.separator();
-                                ui.label(egui::RichText::new("Extractor rate limiting").strong());
+                                ui.label(
+                                    egui::RichText::new(lang.pick(
+                                        "Extractor rate limiting",
+                                        "Controle de taxa de requisicoes",
+                                    ))
+                                    .strong(),
+                                );
                                 ui.horizontal(|ui| {
-                                    ui.label("Sleep between requests (s):");
+                                    ui.label(lang.pick(
+                                        "Sleep between requests (s):",
+                                        "Pausa entre requisicoes (s):",
+                                    ));
                                     changed |= ui
                                         .add(
                                             egui::DragValue::new(
@@ -2908,7 +3550,10 @@ pub fn draw_settings(app: &mut MediaCatcherApp, ctx: &egui::Context, ui: &mut Ui
                                         )
                                         .changed();
                                     ui.add_space(12.0);
-                                    ui.label("Sleep before each download (s):");
+                                    ui.label(lang.pick(
+                                        "Sleep before each download (s):",
+                                        "Pausa antes de cada download (s):",
+                                    ));
                                     changed |= ui
                                         .add(
                                             egui::DragValue::new(&mut app.settings.sleep_interval)
@@ -2920,7 +3565,13 @@ pub fn draw_settings(app: &mut MediaCatcherApp, ctx: &egui::Context, ui: &mut Ui
                             SettingsTab::Appearance => {
                                 let mut dark = app.settings.dark_theme;
                                 let mut dark_changed = false;
-                                setting_switch_row(ui, "Dark theme", &mut dark, pal, &mut dark_changed);
+                                setting_switch_row(
+                                    ui,
+                                    lang.pick("Dark theme", "Tema escuro"),
+                                    &mut dark,
+                                    pal,
+                                    &mut dark_changed,
+                                );
                                 if dark_changed {
                                     app.settings.dark_theme = dark;
                                     app.palette().apply(ctx);
@@ -2928,7 +3579,7 @@ pub fn draw_settings(app: &mut MediaCatcherApp, ctx: &egui::Context, ui: &mut Ui
                                 }
                                 ui.add_space(8.0);
                                 ui.horizontal(|ui| {
-                                    ui.label("Color theme");
+                                    ui.label(lang.pick("Color theme", "Cor de destaque"));
                                     ui.with_layout(
                                         egui::Layout::right_to_left(egui::Align::Center),
                                         |ui| {
@@ -2945,6 +3596,13 @@ pub fn draw_settings(app: &mut MediaCatcherApp, ctx: &egui::Context, ui: &mut Ui
                                                         17.0,
                                                         Stroke::new(3.0_f32, Color32::WHITE),
                                                     );
+                                                    icons::paint_icon(
+                                                        ui.painter(),
+                                                        r,
+                                                        Icon::Check,
+                                                        15.0,
+                                                        Color32::WHITE,
+                                                    );
                                                 }
                                                 if resp.on_hover_text(theme.label()).clicked() {
                                                     app.settings.color_theme = theme.index();
@@ -2958,7 +3616,10 @@ pub fn draw_settings(app: &mut MediaCatcherApp, ctx: &egui::Context, ui: &mut Ui
                             }
                             SettingsTab::Downloads => {
                                 ui.horizontal(|ui| {
-                                    ui.label("Simultaneous downloads (1–16):");
+                                    ui.label(lang.pick(
+                                        "Simultaneous downloads (1-16):",
+                                        "Downloads simultaneos (1-16):",
+                                    ));
                                     changed |= ui
                                         .add(
                                             egui::DragValue::new(
@@ -2970,7 +3631,10 @@ pub fn draw_settings(app: &mut MediaCatcherApp, ctx: &egui::Context, ui: &mut Ui
                                 });
                                 ui.add_space(6.0);
                                 ui.horizontal(|ui| {
-                                    ui.label("Simultaneous conversions (1–8):");
+                                    ui.label(lang.pick(
+                                        "Simultaneous conversions (1-8):",
+                                        "Conversoes simultaneas (1-8):",
+                                    ));
                                     changed |= ui
                                         .add(
                                             egui::DragValue::new(
@@ -2983,13 +3647,19 @@ pub fn draw_settings(app: &mut MediaCatcherApp, ctx: &egui::Context, ui: &mut Ui
                                 ui.add_space(6.0);
                                 setting_switch_row(
                                     ui,
-                                    "Auto-retry blocked downloads (HTTP 403 / 429 / network)",
+                                    lang.pick(
+                                        "Auto-retry blocked downloads (HTTP 403 / 429 / network)",
+                                        "Retentar automaticamente downloads bloqueados (HTTP 403 / 429 / rede)",
+                                    ),
                                     &mut app.settings.auto_retry_on_blocked,
                                     pal,
                                     &mut changed,
                                 );
                                 ui.horizontal(|ui| {
-                                    ui.label("Auto-retry delay (s, min 10):");
+                                    ui.label(lang.pick(
+                                        "Auto-retry delay (s, min 10):",
+                                        "Intervalo de retentativa (s, min 10):",
+                                    ));
                                     changed |= ui
                                         .add(
                                             egui::DragValue::new(
@@ -2999,7 +3669,10 @@ pub fn draw_settings(app: &mut MediaCatcherApp, ctx: &egui::Context, ui: &mut Ui
                                         )
                                         .changed();
                                     ui.add_space(12.0);
-                                    ui.label("Max retry attempts:");
+                                    ui.label(lang.pick(
+                                        "Max retry attempts:",
+                                        "Tentativas maximas:",
+                                    ));
                                     changed |= ui
                                         .add(
                                             egui::DragValue::new(
@@ -3013,13 +3686,13 @@ pub fn draw_settings(app: &mut MediaCatcherApp, ctx: &egui::Context, ui: &mut Ui
                             SettingsTab::Network => {
                                 setting_switch_row(
                                     ui,
-                                    "Use HTTP/SOCKS proxy",
+                                    lang.pick("Use HTTP/SOCKS proxy", "Usar proxy HTTP/SOCKS"),
                                     &mut app.settings.use_proxy,
                                     pal,
                                     &mut changed,
                                 );
                                 ui.horizontal(|ui| {
-                                    ui.label("Proxy host:");
+                                    ui.label(lang.pick("Proxy host:", "Servidor proxy:"));
                                     changed |= ui
                                         .add(
                                             egui::TextEdit::singleline(
@@ -3029,7 +3702,7 @@ pub fn draw_settings(app: &mut MediaCatcherApp, ctx: &egui::Context, ui: &mut Ui
                                             .hint_text("127.0.0.1"),
                                         )
                                         .changed();
-                                    ui.label("Port:");
+                                    ui.label(lang.pick("Port:", "Porta:"));
                                     changed |= ui
                                         .add(
                                             egui::DragValue::new(&mut app.settings.proxy_port)
@@ -3039,7 +3712,10 @@ pub fn draw_settings(app: &mut MediaCatcherApp, ctx: &egui::Context, ui: &mut Ui
                                 });
                                 ui.add_space(6.0);
                                 ui.horizontal(|ui| {
-                                    ui.label("Connection timeout (seconds):");
+                                    ui.label(lang.pick(
+                                        "Connection timeout (seconds):",
+                                        "Tempo limite de conexao (segundos):",
+                                    ));
                                     changed |= ui
                                         .add(
                                             egui::DragValue::new(&mut app.settings.timeout_seconds)
@@ -3049,15 +3725,42 @@ pub fn draw_settings(app: &mut MediaCatcherApp, ctx: &egui::Context, ui: &mut Ui
                                 });
                             }
                             SettingsTab::Cast => {
+                                ui.horizontal(|ui| {
+                                    let (b_r, _) =
+                                        ui.allocate_exact_size(Vec2::splat(24.0), Sense::hover());
+                                    ui.painter()
+                                        .circle_filled(b_r.center(), 12.0, pal.module_cast);
+                                    icons::paint_icon(
+                                        ui.painter(),
+                                        b_r,
+                                        Icon::Cast,
+                                        13.0,
+                                        Color32::WHITE,
+                                    );
+                                    ui.label(
+                                        egui::RichText::new(lang.pick(
+                                            "DLNA / UPnP LAN Streaming",
+                                            "Transmissao DLNA / UPnP na Rede Local",
+                                        ))
+                                        .strong(),
+                                    );
+                                });
+                                ui.add_space(6.0);
                                 setting_switch_row(
                                     ui,
-                                    "Act as UPnP / DLNA media receiver on LAN",
+                                    lang.pick(
+                                        "Act as UPnP / DLNA media receiver on LAN",
+                                        "Atuar como receptor UPnP / DLNA na rede local",
+                                    ),
                                     &mut app.settings.upnp_receiver_enabled,
                                     pal,
                                     &mut changed,
                                 );
                                 ui.horizontal(|ui| {
-                                    ui.label("Receiver display name:");
+                                    ui.label(lang.pick(
+                                        "Receiver display name:",
+                                        "Nome do receptor:",
+                                    ));
                                     changed |= ui
                                         .add(
                                             egui::TextEdit::singleline(
@@ -3071,13 +3774,16 @@ pub fn draw_settings(app: &mut MediaCatcherApp, ctx: &egui::Context, ui: &mut Ui
                             SettingsTab::Telegram => {
                                 setting_switch_row(
                                     ui,
-                                    "Enable Telegram remote download bot",
+                                    lang.pick(
+                                        "Enable Telegram remote download bot",
+                                        "Ativar bot remoto de downloads no Telegram",
+                                    ),
                                     &mut app.settings.telegram_bot_enabled,
                                     pal,
                                     &mut changed,
                                 );
                                 ui.horizontal(|ui| {
-                                    ui.label("Bot token:");
+                                    ui.label(lang.pick("Bot token:", "Token do bot:"));
                                     changed |= ui
                                         .add(
                                             egui::TextEdit::singleline(
@@ -3091,7 +3797,10 @@ pub fn draw_settings(app: &mut MediaCatcherApp, ctx: &egui::Context, ui: &mut Ui
                             }
                             SettingsTab::Transcription => {
                                 ui.horizontal(|ui| {
-                                    ui.label("Default Whisper model:");
+                                    ui.label(lang.pick(
+                                        "Default Whisper model:",
+                                        "Modelo Whisper padrao:",
+                                    ));
                                     for m in ["tiny", "base", "small", "medium", "large-v3"] {
                                         if ui
                                             .selectable_value(
@@ -3105,9 +3814,57 @@ pub fn draw_settings(app: &mut MediaCatcherApp, ctx: &egui::Context, ui: &mut Ui
                                         }
                                     }
                                 });
+                                ui.add_space(8.0);
+                                let sel_model = app.settings.whisper_model_size.clone();
+                                let present =
+                                    backend::resolve_whisper_model_path(&sel_model).is_some();
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.label(
+                                        egui::RichText::new(format!(
+                                            "ggml-{sel_model}.bin: {}",
+                                            if present {
+                                                lang.pick("Installed in models/", "Instalado em models/")
+                                            } else {
+                                                lang.pick("Not downloaded yet", "Ainda nao baixado")
+                                            }
+                                        ))
+                                        .color(if present { pal.success } else { pal.warning }),
+                                    );
+                                    if app.whisper_downloading_model.is_some() {
+                                        ui.label(format!(
+                                            "{} ({:.0}%)",
+                                            app.whisper_download_status,
+                                            app.whisper_download_progress * 100.0
+                                        ));
+                                    } else {
+                                        for m in ["base", "small"] {
+                                            let m_ok =
+                                                backend::resolve_whisper_model_path(m).is_some();
+                                            if !m_ok
+                                                && theme::tool_button(
+                                                    ui,
+                                                    Some(Icon::Download),
+                                                    &format!(
+                                                        "{} ggml-{m}.bin",
+                                                        lang.pick("1-Click Download", "Baixar 1-Clique")
+                                                    ),
+                                                    true,
+                                                    pal,
+                                                )
+                                                .clicked()
+                                            {
+                                                request_whisper_dl = Some(m.to_string());
+                                            }
+                                        }
+                                    }
+                                });
+                                ui.add_space(8.0);
                                 setting_switch_row(
                                     ui,
-                                    "Speaker diarization by default",
+                                    lang.pick(
+                                        "Speaker diarization by default",
+                                        "Separacao de interlocutores por padrao",
+                                    ),
                                     &mut app.settings.whisper_diarize_default,
                                     pal,
                                     &mut changed,
@@ -3116,7 +3873,8 @@ pub fn draw_settings(app: &mut MediaCatcherApp, ctx: &egui::Context, ui: &mut Ui
                             SettingsTab::License => {
                                 ui.label(
                                     egui::RichText::new(format!(
-                                        "Active edition: {}",
+                                        "{}: {}",
+                                        lang.pick("Active edition", "Edicao ativa"),
                                         app.settings.license_tier.to_uppercase()
                                     ))
                                     .strong(),
@@ -3135,7 +3893,7 @@ pub fn draw_settings(app: &mut MediaCatcherApp, ctx: &egui::Context, ui: &mut Ui
                                 });
                                 ui.add_space(4.0);
                                 ui.horizontal(|ui| {
-                                    ui.label("Key:");
+                                    ui.label(lang.pick("Key:", "Chave:"));
                                     changed |= ui
                                         .add(
                                             egui::TextEdit::singleline(
@@ -3145,7 +3903,14 @@ pub fn draw_settings(app: &mut MediaCatcherApp, ctx: &egui::Context, ui: &mut Ui
                                             .hint_text("XXXX-XXXX-XXXX-XXXX"),
                                         )
                                         .changed();
-                                    if theme::tool_button(ui, None, "Activate", true, pal).clicked()
+                                    if theme::tool_button(
+                                        ui,
+                                        None,
+                                        lang.pick("Activate", "Ativar"),
+                                        true,
+                                        pal,
+                                    )
+                                    .clicked()
                                         && !app.settings.license_key.trim().is_empty()
                                     {
                                         app.settings.license_tier = "pro".into();
@@ -3161,6 +3926,9 @@ pub fn draw_settings(app: &mut MediaCatcherApp, ctx: &egui::Context, ui: &mut Ui
         });
     });
 
+    if let Some(m) = request_whisper_dl {
+        app.start_whisper_model_download(&m);
+    }
     if changed {
         app.persist_settings();
     }

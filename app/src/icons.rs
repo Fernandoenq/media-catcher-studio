@@ -89,6 +89,87 @@ pub fn paint_app_emblem(painter: &Painter, rect: Rect, accent: Color32) {
     );
 }
 
+fn point_segment_dist(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
+    let vx = bx - ax;
+    let vy = by - ay;
+    let wx = px - ax;
+    let wy = py - ay;
+    let len_sq = vx * vx + vy * vy;
+    let t = if len_sq > 1e-6 {
+        ((wx * vx + wy * vy) / len_sq).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let dx = px - (ax + t * vx);
+    let dy = py - (ay + t * vy);
+    (dx * dx + dy * dy).sqrt()
+}
+
+/// Generates a 64x64 anti-aliased SDF vector `egui::IconData` (neutral geometric media emblem).
+pub fn generate_app_icon_64() -> egui::IconData {
+    const W: u32 = 64;
+    const H: u32 = 64;
+    let mut rgba = vec![0u8; (W * H * 4) as usize];
+    let cx = 32.0_f32;
+    let cy = 32.0_f32;
+    let outer_r = 29.0_f32;
+
+    for y in 0..H {
+        for x in 0..W {
+            let px = x as f32 + 0.5;
+            let py = y as f32 + 0.5;
+            let dist_center = ((px - cx).powi(2) + (py - cy).powi(2)).sqrt();
+            let disc_cov = (outer_r + 0.5 - dist_center).clamp(0.0, 1.0);
+            if disc_cov <= 0.0 {
+                continue;
+            }
+
+            // Diagonal vibrant pink-magenta gradient (#F06292 -> #E91E63 -> #AD1457)
+            let grad = (((px - 10.0) + (py - 10.0)) / 88.0).clamp(0.0, 1.0);
+            let mut r = 240.0 * (1.0 - grad) + 173.0 * grad;
+            let mut g = 72.0 * (1.0 - grad) + 20.0 * grad;
+            let mut b = 132.0 * (1.0 - grad) + 87.0 * grad;
+
+            // Subtle upper-left specular highlight
+            let spec_d = ((px - 25.0).powi(2) + (py - 23.0).powi(2)).sqrt();
+            let spec = ((18.0 - spec_d) / 18.0).clamp(0.0, 1.0) * 0.16;
+            r = r + (255.0 - r) * spec;
+            g = g + (255.0 - g) * spec;
+            b = b + (255.0 - b) * spec;
+
+            // Crisp outer ring highlight
+            let ring_d = (dist_center - (outer_r - 1.6)).abs();
+            let ring_cov = (1.1 - ring_d).clamp(0.0, 1.0) * 0.38;
+
+            // SDF of download arrow + base tray
+            let d_shaft = point_segment_dist(px, py, 32.0, 17.5, 32.0, 37.5);
+            let d_left = point_segment_dist(px, py, 23.0, 29.0, 32.0, 38.5);
+            let d_right = point_segment_dist(px, py, 41.0, 29.0, 32.0, 38.5);
+            let d_tray = point_segment_dist(px, py, 20.5, 44.5, 43.5, 44.5);
+            let min_d = d_shaft.min(d_left).min(d_right).min(d_tray);
+            let glyph_cov = (2.55 - min_d).clamp(0.0, 1.0);
+
+            let white_mix = (ring_cov + glyph_cov).clamp(0.0, 1.0);
+            let fr = (r * (1.0 - white_mix) + 255.0 * white_mix).round().clamp(0.0, 255.0) as u8;
+            let fg = (g * (1.0 - white_mix) + 255.0 * white_mix).round().clamp(0.0, 255.0) as u8;
+            let fb = (b * (1.0 - white_mix) + 255.0 * white_mix).round().clamp(0.0, 255.0) as u8;
+            let fa = (disc_cov * 255.0).round().clamp(0.0, 255.0) as u8;
+
+            let idx = ((y * W + x) * 4) as usize;
+            rgba[idx] = fr;
+            rgba[idx + 1] = fg;
+            rgba[idx + 2] = fb;
+            rgba[idx + 3] = fa;
+        }
+    }
+
+    egui::IconData {
+        rgba,
+        width: W,
+        height: H,
+    }
+}
+
 pub fn paint_icon(painter: &Painter, rect: Rect, icon: Icon, size: f32, color: Color32) {
     let c = rect.center();
     let half = size * 0.5;
