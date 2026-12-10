@@ -1,5 +1,11 @@
 # Media Catcher Studio — v1.0.0 (Windows & Linux)
 
+<p>
+  <a href="https://github.com/Fernandoenq/media-catcher-studio/releases/tag/v1.0.0"><img src="https://img.shields.io/badge/%E2%AC%87_Download_Release-v1.0.0_(Win_%26_Linux)-FB923C?style=for-the-badge" alt="Release v1.0.0" /></a>
+  <img src="https://img.shields.io/badge/Rust_%2B_egui-~7.8_MB_Native-DEA584?style=for-the-badge&logo=rust&logoColor=white" alt="Rust + egui" />
+  <img src="https://img.shields.io/badge/Zero_Electron-Zero_Paywalls-10B981?style=for-the-badge" alt="Zero Bloat" />
+</p>
+
 Suíte desktop nativa, portátil e multiplataforma (**Windows** e **Linux**) para download de vídeos/playlists, conversão de mídia em 23 perfis, criação de Shorts/Reels, transcrição Whisper, narração TTS e gravação de tela, áudio e webcam — construída em **Rust + egui (`eframe`)** (~7,8 MB em `--release`, zero Electron/Chromium e zero paywalls).
 
 ![Media Catcher Studio UI](checks/round-0/screenshot.png)
